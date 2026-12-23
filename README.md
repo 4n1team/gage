@@ -6,6 +6,11 @@
 
 [Watch the ad on YouTube](https://youtu.be/2YG_OEqmtu8)
 
+> **Too much vibration?** This is our first version and vibration still has problems. You can turn it off: open GΔGE, tap **SET**,
+> then tap **Tick** (buttons) and **Vibration** (games) so that both say OFF.
+>
+> ![GΔGE settings, the Tick and Vibration rows](docs/vibration_off.png)
+
 GΔGE runs original N-Gage (2003-2004) games on the phone: the game's own ARM code runs on the processor, and GΔGE supplies
 the old S60 system it expects (graphics, keys, sound, files). It has a game library with covers, an on-screen pad in three skins
 (our own GΔGE skin, Classic and QD), and button maps per game. Made by the ΔN1 team. It is a beta: expect rough edges.
@@ -37,7 +42,6 @@ Written for a phone that has been in a drawer for years. You need the phone, its
 8. Tap Brick Attack to play.
 
 The exact names of the menu items depend on the phone's language and software version.
-Vibration is not confirmed to work yet, see Known issues.
 
 Had GΔGE 0.6.x? Remove it first, the phone will not install a lower version number over it. Games and saves stay.
 Settings and button maps are removed with the old app.
@@ -62,7 +66,8 @@ A .zip or an original .sis of a game can be dropped into `E:\GAGE\inbox\` and G�
 ## Known issues
 - **Button layouts are not finished.** Many games (about half) get the full keypad instead of only the buttons they use, for example Tony Hawk
   (it really uses 2, 4, 5, 6, the d-pad and the soft keys). Please tell us which game needs which buttons.
-- **Vibration is not confirmed to work.** The app sends it to the phone's motor, but nothing was felt on our test phone, not even in another app. We are looking into it. While the charger or USB cable is connected, the phone itself switches the motor off. Settings shows "BLOCKED BY PHONE (CHARGER?)".
+- **Vibration can be too strong.** This is our first version and vibration still has problems: on some phones it is too strong, on our own 808 nothing is felt at all.
+  You can turn it off: open GΔGE, tap **SET**, then tap **Tick** (buttons) and **Vibration** (games) so that both say OFF.
 - Tested on one phone and a handful of games only.
 - Shadowkey was checked only up to the name entry screen.
 - Some games have no sound, run slowly, show a black screen or close.
