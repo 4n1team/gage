@@ -55,11 +55,6 @@ One folder per game in `E:\GAGE\games\`. Brick Attack shows the layout:
 
 A .zip or an original .sis of a game can be dropped into `E:\GAGE\inbox\` and GΔGE unpacks it. Unpack .rar and .7z on a computer.
 
-## Bonus: Brick Attack for a real N-Gage
-Brick Attack is our own new game for the N-Gage, a phone from 2003. It comes inside GΔGE. If you have a Nokia N-Gage,
-`BrickAttack_6.7_N-Gage.zip` is the same game to copy to the memory card; the steps are in README.txt inside.
-Version 6.7 was run on our strict model of the N-Gage processor. If you play it on a real N-Gage, tell us how it goes.
-
 ## Known issues
 - **Button layouts are not finished.** Many games (about half) get the full keypad instead of only the buttons they use, for example Tony Hawk
   (it really uses 2, 4, 5, 6, the d-pad and the soft keys). Please tell us which game needs which buttons.
@@ -76,6 +71,9 @@ Each was started, played by an automatic script for about a minute and closed wi
 The script ran on a test build of the same code.
 
 Found a problem? Tell us the game, the phone and what you saw.
+
+## Other files
+`BrickAttack_6.7_N-Gage.zip`: the N-Gage package of the included game. Not confirmed on a real N-Gage yet.
 
 ## Source and licence
 GNU GPL v3. Source of this build, licence texts and third-party parts: `gage-0.0.10-src.zip`.
