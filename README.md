@@ -2,6 +2,10 @@
 
 **Your N-Gage games on a Nokia 808 PureView.**
 
+[![Watch the ad](https://i.ytimg.com/vi/2YG_OEqmtu8/maxresdefault.jpg)](https://youtu.be/2YG_OEqmtu8)
+
+[Watch the ad on YouTube](https://youtu.be/2YG_OEqmtu8)
+
 GΔGE runs original N-Gage (2003-2004) games on the phone: the game's own ARM code runs on the processor, and GΔGE supplies
 the old S60 system it expects (graphics, keys, sound, files). It has a game library with covers, an on-screen pad in three skins
 (our own GΔGE skin, Classic and QD), and button maps per game. Made by the ΔN1 team. It is a beta: expect rough edges.
