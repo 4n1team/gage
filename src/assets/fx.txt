@@ -1,0 +1,2 @@
+cry_start 380
+cry_ticks 620 810 1140

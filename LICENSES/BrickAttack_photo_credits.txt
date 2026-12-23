@@ -1,0 +1,65 @@
+BRICK ATTACK - PHOTO CREDITS
+
+The phone sprites in this game were made from the photographs below, found on Wikimedia Commons.
+All of them were modified: cut out from the background, straightened, recoloured, scaled down to
+game size and redrawn by hand in places. The rear views were drawn after the outlines of the same
+photographs. Phone names and the logos visible on the photographs belong to their owners;
+this free game is not affiliated with or endorsed by Nokia.
+
+Sprites made from photos under CC BY-SA are licensed under the same CC BY-SA version as their photo.
+
+Nokia 3310
+  Photo: "Nokia 3310 blue.jpg" by Michael Brandtner
+  https://commons.wikimedia.org/wiki/File:Nokia_3310_blue.jpg
+  License: Public domain (released by the author)
+  Modified.
+
+Nokia 5110
+  Photo: "Nokia 5110 NSE-1NX.jpg" by Mustaraamattu
+  https://commons.wikimedia.org/wiki/File:Nokia_5110_NSE-1NX.jpg
+  License: CC BY-SA 3.0, https://creativecommons.org/licenses/by-sa/3.0/
+  Modified. The 5110 sprite is licensed under CC BY-SA 3.0.
+
+Nokia 6310
+  Photo: "Nokia6310i.JPG" by Cybula00
+  https://commons.wikimedia.org/wiki/File:Nokia6310i.JPG
+  License: Public domain (released by the author)
+  Modified.
+
+Nokia 7110
+  Photo: "Nokia 7110 Open.jpg" by Jakez
+  https://commons.wikimedia.org/wiki/File:Nokia_7110_Open.jpg
+  License: CC BY-SA 3.0, https://creativecommons.org/licenses/by-sa/3.0/
+  Modified. The 7110 sprite is licensed under CC BY-SA 3.0.
+
+Nokia 8110
+  Photo: "Nokia 8110.jpg" by Lewis Collard
+  https://commons.wikimedia.org/wiki/File:Nokia_8110.jpg
+  License: CC BY-SA 3.0, https://creativecommons.org/licenses/by-sa/3.0/
+  Modified. The 8110 sprite is licensed under CC BY-SA 3.0.
+
+Nokia 8800
+  Photo: "Nokia8800 cybula00.jpg" by Cybula00
+  https://commons.wikimedia.org/wiki/File:Nokia8800_cybula00.jpg
+  License: Public domain (released by the author)
+  Modified.
+
+Nokia 3650
+  Photo: "Nokia 3650 Front and Back.jpg" by Conrad Longmore
+  https://commons.wikimedia.org/wiki/File:Nokia_3650_Front_and_Back.jpg
+  License: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  Modified (front and rear view).
+
+Nokia 7650
+  Photo: "Nokia 7650 02.jpg" by Miguel Duran (museo8bits), El Museo de los 8 Bits, http://www.museo8bits.com
+  https://commons.wikimedia.org/wiki/File:Nokia_7650_02.jpg
+  License: CC BY-SA 2.5, https://creativecommons.org/licenses/by-sa/2.5/
+  Modified. The 7650 sprite is licensed under CC BY-SA 2.5.
+
+N-Gage QD
+  Photo: "Nokia-NGage-QD-Front-Flat.jpg" by Evan-Amos
+  https://commons.wikimedia.org/wiki/File:Nokia-NGage-QD-Front-Flat.jpg
+  License: Public domain (released by the author)
+  Modified.
+
+Everything else (enemies, bosses, planets, font, title cards) was drawn for this game.
