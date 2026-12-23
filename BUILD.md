@@ -1,6 +1,6 @@
-# Building GΔGE 0.0.10 beta
+# Building GΔGE 0.0.11 beta
 
-This archive is the source of GAGE_0.0.10_beta.sis (sha256 a095496208ecad9bf93308e2251b757ce3f1fcd2fbdc212c07ecc212b658c830).
+This archive is the source of GAGE_0.0.11_beta.sis (sha256 953aad9dfca4f065f230e6fb68f97a71643b8f0889981c95b4bf4144e9aa9f9c).
 Some comment lines were reworded compared with the tree that built it (no code change).
 tools/gen_ui_sounds.py makes the eight interface sounds; tools/skins/ makes the Classic and QD skins (run gen_skin_photo3.py from a folder
 next to which photo_v3/ will be written; needs Python, numpy, Pillow, Playwright with a local Chrome or Edge).
@@ -14,6 +14,6 @@ next to which photo_v3/ will be written; needs Python, numpy, Pillow, Playwright
 ## Steps
 1. Put the archive at `<ROOT>/` so that `<ROOT>/src/app/build_ngage.sh` exists.
 2. Set `ROOT`, and in `src/app/build_ngage.sh` point `APP` (toolchain), `SIGN` (certificate and key) and `GOS` (folder holding `build/build_inner.sh` from this archive) to your own locations.
-3. `ROOT=<ROOT> VER=0,0,10 bash src/app/build_ngage.sh`  ->  `<ROOT>/out/NGage.sis`.
+3. `ROOT=<ROOT> VER=0,0,11 bash src/app/build_ngage.sh`  ->  `<ROOT>/out/NGage.sis`.
 
 The build date and time are compiled into the binary and the SIS is signed at build time, so a rebuild is not byte-identical to the released file.

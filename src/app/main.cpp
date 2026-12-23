@@ -136,7 +136,7 @@ public:
 #include "gage_ver.h"
 static bool gOldSet = false; static QString gLastGame, gLastCode;   // for "Report a bug"   // autotest: the pre-09.12 settings look, for before/after shots
 static bool gVibraLocked = false;   // the phone refused the last pulse with KErrLocked (the factory lock while a charger is connected)
-static CHWRMVibra *gVibra = 0; static bool gVibraTried = false, gTickOn = true, gGameVibraOn = true;
+static CHWRMVibra *gVibra = 0; static bool gVibraTried = false, gTickOn = false, gGameVibraOn = false;   // 0.0.11: all vibration is off until the user turns it on
 // 13.12: the phone's own switch (profile "Vibrating alert", HWRM cenrep 0x10200C8B key 1); off = every StartVibraL is refused
 #include <centralrepository.h>
 static int phoneVibraOn()
@@ -424,7 +424,10 @@ NgView::NgView()
     iCar = 0; iCur = 0; iHwSeen = iWantMap = false; iBareMode = 0; iPressSlot = 0; iScaleMode = 0; iImport = 0; iM3 = false; iSplashT0 = 0; iSplashF = QFile::exists(A("/_skin/ui/splash_f9_hold.png")) && true ? 0 : -1; iShotScore = 0; iGameIdx = -1; iGameStart = iShotNext = 0;
     { QFile zf(S("/scale.txt")); if (zf.open(QIODevice::ReadOnly)) iScaleMode = zf.readAll().trimmed().toInt() % 3; }
     pfFrames = pfUi = pfPaints = 0; pfT0 = pfMaxPaint = pfMaxGap = pfLast = pfPaintSum = 0;
-    { QFile vf(S("/vibra.txt")); if (vf.open(QIODevice::ReadOnly)) { const int v = vf.readAll().trimmed().toInt(); gTickOn = !(v & 1); gGameVibraOn = !(v & 2); gUiSndOn = !(v & 4); } }
+    { // 0.0.11: the choice is kept in vibra2.txt; of the old vibra.txt only "interface sounds off" is read, so that it cannot turn vibration on again
+      QFile vf(S("/vibra2.txt")), of(S("/vibra.txt"));
+      if (vf.open(QIODevice::ReadOnly)) { const int v = vf.readAll().trimmed().toInt(); gTickOn = !(v & 1); gGameVibraOn = !(v & 2); gUiSndOn = !(v & 4); }
+      else if (of.open(QIODevice::ReadOnly)) gUiSndOn = !(of.readAll().trimmed().toInt() & 4); }
     { QFile bf(S("/bare.txt")); if (bf.open(QIODevice::ReadOnly)) iBareMode = bf.readAll().trimmed().toInt() % 2; }
     iHwSeen = QFile::exists(S("/haskeys.txt"));      // this phone has shown game keys before
     iDx = 94; iDy = 130; iDr = 72; iDhit = 86; iDok = 22; iDdead = 28; iOvKeys = KKeysOverlay; iStick = iStickOk = false; iStickSec = -1;
@@ -454,7 +457,7 @@ NgView::NgView()
     scanGames();
     iClock.start();
     startTimer(16);
-    vibra(0, 0);                                             // open the vibra motor now: the first press must not pay for it
+    if (gTickOn || gGameVibraOn) vibra(0, 0);                                             // open the vibra motor now: the first press must not pay for it
     gUiVol = iVolume; gSysVol = sysVolume(); LOG(QString("audio: phone volume %1% at start").arg(gSysVol)); gSnd = new UiAudio; gSnd->init();
     {   // fx.txt: when the cry starts on the splash, and its tick times from the cry's own start (ms): change here, not in code
         FxTick a = { 620, 2 }, b = { 810, 1 }, c = { 1140, 1 }; gCryTicks << a << b << c;
@@ -2243,10 +2246,10 @@ void NgView::launcherTap(float x, float y)
         iScaleMode = (iScaleMode + 1) % 3;
         QFile zf(S("/scale.txt")); if (zf.open(QIODevice::WriteOnly)) zf.write(QByteArray::number(iScaleMode));
     }
-    else if (row == 6 || row == 7 || row == 8) {   // the tick on presses and the games' own vibration, each on/off (both on by default)
+    else if (row == 6 || row == 7 || row == 8) {   // the tick on presses and the games' own vibration, each on/off (both off by default)
         if (row == 6) gTickOn = !gTickOn; else if (row == 7) gGameVibraOn = !gGameVibraOn; else gUiSndOn = !gUiSndOn;
         if (row == 6 && gTickOn) tick();
-        QFile vf(S("/vibra.txt")); if (vf.open(QIODevice::WriteOnly)) vf.write(QByteArray::number((gTickOn ? 0 : 1) | (gGameVibraOn ? 0 : 2) | (gUiSndOn ? 0 : 4)));
+        QFile vf(S("/vibra2.txt")); if (vf.open(QIODevice::WriteOnly)) vf.write(QByteArray::number((gTickOn ? 0 : 1) | (gGameVibraOn ? 0 : 2) | (gUiSndOn ? 0 : 4)));
     }
     iUiDirty = true;
 }

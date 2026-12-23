@@ -1,4 +1,4 @@
-# GΔGE 0.0.10 beta
+# GΔGE 0.0.11 beta
 
 **Your N-Gage games on a Nokia 808 PureView.**
 
@@ -6,8 +6,9 @@
 
 [Watch the ad on YouTube](https://youtu.be/2YG_OEqmtu8)
 
-> **Too much vibration?** This is our first version and vibration still has problems. You can turn it off: open GΔGE, tap **SET**,
-> then tap **Tick** (buttons) and **Vibration** (games) so that both say OFF.
+> **Too much vibration?** This is our first version and vibration still has problems, so from 0.0.11 it is off by default.
+> Still on 0.0.10? Install 0.0.11 over it, or turn vibration off yourself: open GΔGE, tap **SET**, then tap **Tick** (buttons)
+> and **Vibration** (games) so that both say OFF. The same two rows turn it back on.
 >
 > ![GΔGE settings, the Tick and Vibration rows](docs/vibration_off.png)
 
@@ -32,7 +33,7 @@ Written for a phone that has been in a drawer for years. You need the phone, its
 
 1. **Charge the phone** for at least an hour. Switch it on.
 2. **Set today's date and time** (Settings, then date and time). With a wrong date the phone can refuse to install.
-3. **Download `GAGE_0.0.10_beta.sis` on your computer** from [Releases](https://github.com/4n1team/gage/releases).
+3. **Download `GAGE_0.0.11_beta.sis` on your computer** from [Releases](https://github.com/4n1team/gage/releases).
 4. **Connect the phone to the computer** with the cable. If the phone asks how to connect, choose mass storage.
    The phone appears on the computer as a drive. Copy the file onto it, then safely remove the drive and unplug the cable.
 5. **On the phone, open the file manager**, find the file and tap it. Answer "Yes" or "Continue" to the questions.
@@ -66,8 +67,8 @@ A .zip or an original .sis of a game can be dropped into `E:\GAGE\inbox\` and G�
 ## Known issues
 - **Button layouts are not finished.** Many games (about half) get the full keypad instead of only the buttons they use, for example Tony Hawk
   (it really uses 2, 4, 5, 6, the d-pad and the soft keys). Please tell us which game needs which buttons.
-- **Vibration can be too strong.** This is our first version and vibration still has problems: on some phones it is too strong, on our own 808 nothing is felt at all.
-  You can turn it off: open GΔGE, tap **SET**, then tap **Tick** (buttons) and **Vibration** (games) so that both say OFF.
+- **Vibration is off by default.** On some phones it was too strong, on our own 808 nothing is felt at all.
+  To try it: open GΔGE, tap **SET**, then tap **Tick** (buttons) or **Vibration** (games).
 - Tested on one phone and a handful of games only.
 - Shadowkey was checked only up to the name entry screen.
 - Some games have no sound, run slowly, show a black screen or close.
@@ -85,7 +86,7 @@ Found a problem? Tell us the game, the phone and what you saw.
 `BrickAttack_6.7_N-Gage.zip`: the N-Gage package of the included game. Not confirmed on a real N-Gage yet.
 
 ## Source and licence
-GNU GPL v3. Source of this build, licence texts and third-party parts: `gage-0.0.10-src.zip`.
+GNU GPL v3. Source of this build, licence texts and third-party parts: `gage-0.0.11-src.zip`.
 Fonts: Jersey 10 and Silkscreen (SIL OFL 1.1). Pictures and sounds are not covered by the GPL.
 NOKIA and N-GAGE are trademarks of their owners; this project is not affiliated with or endorsed by them.
 
@@ -178,7 +179,7 @@ Everything else (enemies, bosses, planets, font, title cards) was drawn for this
 
 ## SHA-256
 ```
-a095496208ecad9bf93308e2251b757ce3f1fcd2fbdc212c07ecc212b658c830  GAGE_0.0.10_beta.sis
-82c6c90caf0eb13f80dc36a4cd046a5f7cda5a6db6cc9dbd47830e3708b9b909  gage-0.0.10-src.zip
+953aad9dfca4f065f230e6fb68f97a71643b8f0889981c95b4bf4144e9aa9f9c  GAGE_0.0.11_beta.sis
+dd5aedc61584868152a51c4f9792421211f9f214c10be13ea49dc46bbc911778  gage-0.0.11-src.zip
 66655e429c6036c0a75bb370ddd0d65b4f3ecd63edd19660a528e1440d5ef654  BrickAttack_6.7_N-Gage.zip
 ```
