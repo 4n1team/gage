@@ -68,7 +68,7 @@ Version 6.7 was run on our strict model of the N-Gage processor. If you play it 
 - Shadowkey was checked only up to the name entry screen.
 - Some games have no sound, run slowly, show a black screen or close.
 - Speed on the 808 in our runs: about 60 fps (Brick Attack, Tony Hawk), 35-46 (Red Faction), about 29 (Crash), 17-30 (Asphalt), 20-25 (Shadowkey).
-- The automated game runs were done with the sound off; how the sounds are heard is unchecked.
+- Sound works on our Nokia 808, checked by ear. The automated game runs were done with the sound off, so not every game was listened to.
 
 ## Games we ran
 Brick Attack, Tony Hawk's Pro Skater, Asphalt Urban GT, Rayman 3, Red Faction, Crash Nitro Kart, The Elder Scrolls: Shadowkey.
