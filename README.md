@@ -1,16 +1,10 @@
-# GΔGE 0.0.11 beta
+# GΔGE 0.0.12 beta
 
 **Your N-Gage games on a Nokia 808 PureView.**
 
 [![Watch the ad](https://i.ytimg.com/vi/2YG_OEqmtu8/maxresdefault.jpg)](https://youtu.be/2YG_OEqmtu8)
 
 [Watch the ad on YouTube](https://youtu.be/2YG_OEqmtu8)
-
-> **Too much vibration?** This is our first version and vibration still has problems, so from 0.0.11 it is off by default.
-> Still on 0.0.10? Install 0.0.11 over it, or turn vibration off yourself: open GΔGE, tap **SET**, then tap **Tick** (buttons)
-> and **Vibration** (games) so that both say OFF. The same two rows turn it back on.
->
-> ![GΔGE settings, the Tick and Vibration rows](docs/vibration_off.png)
 
 GΔGE runs original N-Gage (2003-2004) games on the phone: the game's own ARM code runs on the processor, and GΔGE supplies
 the old S60 system it expects (graphics, keys, sound, files). It has a game library with covers, an on-screen pad in three skins
@@ -33,7 +27,7 @@ Written for a phone that has been in a drawer for years. You need the phone, its
 
 1. **Charge the phone** for at least an hour. Switch it on.
 2. **Set today's date and time** (Settings, then date and time). With a wrong date the phone can refuse to install.
-3. **Download `GAGE_0.0.11_beta.sis` on your computer** from [Releases](https://github.com/4n1team/gage/releases).
+3. **Download `GAGE_0.0.12_beta.sis` on your computer** from [Releases](https://github.com/4n1team/gage/releases).
 4. **Connect the phone to the computer** with the cable. If the phone asks how to connect, choose mass storage.
    The phone appears on the computer as a drive. Copy the file onto it, then safely remove the drive and unplug the cable.
 5. **On the phone, open the file manager**, find the file and tap it. Answer "Yes" or "Continue" to the questions.
@@ -43,12 +37,21 @@ Written for a phone that has been in a drawer for years. You need the phone, its
 8. Tap Brick Attack to play.
 
 The exact names of the menu items depend on the phone's language and software version.
+Vibration is not confirmed to work yet, see Known issues.
 
 Had GΔGE 0.6.x? Remove it first, the phone will not install a lower version number over it. Games and saves stay.
 Settings and button maps are removed with the old app.
 
 ## Put your own game in
-One folder per game in `E:\GAGE\games\`. Brick Attack shows the layout:
+One folder per game in `GAGE\games\`. The empty list in GΔGE shows the exact folder on your phone:
+
+| Your phone has | Folder |
+|---|---|
+| Drive E: (mass memory or memory card) | `E:\GAGE\games\` |
+| No drive E:, but a card as F: | `F:\GAGE\games\` |
+| No drive E: and no card | `C:\Data\GAGE\games\` (phone memory in the File manager) |
+
+GΔGE makes the folder on its first start. Below, E: stands for the drive of your phone. Brick Attack shows the layout:
 
     E:\GAGE\games\BrickAttack\
         BrickAttack.app          the game itself
@@ -62,13 +65,25 @@ One folder per game in `E:\GAGE\games\`. Brick Attack shows the layout:
 2. Copy the game's .app and all its data files into it.
 3. Start GΔGE again. The game is in the list.
 
-A .zip or an original .sis of a game can be dropped into `E:\GAGE\inbox\` and GΔGE unpacks it. Unpack .rar and .7z on a computer.
+A .zip or an original .sis of a game can be dropped into `E:\GAGE\inbox\` and GΔGE unpacks it (without drive E: into `GAGE\inbox\` next to your `games` folder).
+If a game cannot be added (no free space, a damaged file, a locked card), GΔGE says why on the screen. Unpack .rar and .7z on a computer.
+
+## New in 0.0.12
+- Phones without drive E: the screens now show the folder GΔGE really uses.
+- Games are found in the GAGE folders of all drives.
+- If a game cannot be unpacked, a screen says why.
+- Puyo Pop no longer deletes its own cover picture from the list.
+- All vibration is off by default. Settings: Tick (SOFT or STRONG) for the buttons, Vibration for games. The setting from 0.0.10 is not used, the one from 0.0.11 is kept.
+- The cross on the screen works at once: touch an arm and you move, no drag needed. Turning back needs about half the finger travel. The middle is still OK. Checked on our 808 with simulated touches, not by hand yet.
+- SonicN no longer stops for a tenth of a second about three times a second. Checked on a computer and on our 808.
+- Sound: if the phone refuses the sound, GΔGE asks again. "Report a bug" now shows what happened to the sound and if the phone is in the Silent profile (then GΔGE is silent too).
+
+This fix was tested on a computer with drive E: absent. **It is not confirmed on a phone without drive E: yet.**
 
 ## Known issues
 - **Button layouts are not finished.** Many games (about half) get the full keypad instead of only the buttons they use, for example Tony Hawk
   (it really uses 2, 4, 5, 6, the d-pad and the soft keys). Please tell us which game needs which buttons.
-- **Vibration is off by default.** On some phones it was too strong, on our own 808 nothing is felt at all.
-  To try it: open GΔGE, tap **SET**, then tap **Tick** (buttons) or **Vibration** (games).
+- **Vibration is not confirmed to work.** The app sends it to the phone's motor, but nothing was felt on our test phone, not even in another app. We are looking into it. While the charger or USB cable is connected, the phone itself switches the motor off. Settings shows "BLOCKED BY PHONE (CHARGER?)".
 - Tested on one phone and a handful of games only.
 - Shadowkey was checked only up to the name entry screen.
 - Some games have no sound, run slowly, show a black screen or close.
@@ -86,7 +101,7 @@ Found a problem? Tell us the game, the phone and what you saw.
 `BrickAttack_6.7_N-Gage.zip`: the N-Gage package of the included game. Not confirmed on a real N-Gage yet.
 
 ## Source and licence
-GNU GPL v3. Source of this build, licence texts and third-party parts: `gage-0.0.11-src.zip`.
+GNU GPL v3. Source of this build, licence texts and third-party parts: `gage-0.0.12-src.zip`.
 Fonts: Jersey 10 and Silkscreen (SIL OFL 1.1). Pictures and sounds are not covered by the GPL.
 NOKIA and N-GAGE are trademarks of their owners; this project is not affiliated with or endorsed by them.
 
@@ -178,8 +193,4 @@ Everything else (enemies, bosses, planets, font, title cards) was drawn for this
 ```
 
 ## SHA-256
-```
-953aad9dfca4f065f230e6fb68f97a71643b8f0889981c95b4bf4144e9aa9f9c  GAGE_0.0.11_beta.sis
-dd5aedc61584868152a51c4f9792421211f9f214c10be13ea49dc46bbc911778  gage-0.0.11-src.zip
-66655e429c6036c0a75bb370ddd0d65b4f3ecd63edd19660a528e1440d5ef654  BrickAttack_6.7_N-Gage.zip
-```
+See `SHA256SUMS` in the release.

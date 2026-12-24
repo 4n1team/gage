@@ -550,6 +550,7 @@ static void aud_open_done(void *p) { NgAudio *a = (NgAudio *)p; if (!a->open) a-
 #define A_PUMP(a) ((void *)((u8 *)(a) + 1))
 #define A_UNDER(a) ((void *)((u8 *)(a) + 2))
 #define A_COPIED(a) ((void *)((u8 *)(a) + 3))
+#define A_STOPPED(a) ((void *)((u8 *)(a) + 4))
 static void aud_pump(void *p);
 static void aud_copied(void *p)
 {
@@ -589,7 +590,7 @@ static void aud_pump(void *p)
         ng_post(aud_underflow, A_UNDER(a), a->fifo_end - now + 1);
     }
 }
-static void aud_unpost_all(NgAudio *a) { ng_unpost_arg(a); ng_unpost_arg(A_PUMP(a)); ng_unpost_arg(A_UNDER(a)); ng_unpost_arg(A_COPIED(a)); }
+static void aud_unpost_all(NgAudio *a) { ng_unpost_arg(a); ng_unpost_arg(A_PUMP(a)); ng_unpost_arg(A_UNDER(a)); ng_unpost_arg(A_COPIED(a)); ng_unpost_arg(A_STOPPED(a)); }
 static void *aud_dtor(NgAudio *a, int flags) { aud_unpost_all(a); host_audio(2, 0, 0, 0); if (flags & 1) ng_free(a); return a; }
 static void aud_SetAudioPropertiesL(NgAudio *a, int rate, int ch)
 {
@@ -612,10 +613,11 @@ static void aud_WriteL(NgAudio *a, const void *des)
     static int logged = 0;
     if (logged < 3) { logged++; ng_log("audio: WriteL %d bytes (queue %d)", d_len(des), a->qn); }
     if (a->qn >= AQ_MAX) { ng_log("audio queue full"); ng_leave(KErrGeneral); }
+    ng_unpost_arg(A_STOPPED(a));               // Stop and at once a new buffer (SonicN): a late "cancelled" would make the game drop its stream and wait 100 ms
     a->q[a->qn++] = des;
     ng_post(aud_pump, A_PUMP(a), 0);
 }
-static void aud_stop_done(void *p) { NgAudio *a = (NgAudio *)p; aud_cb(a, 2, (u32)KErrCancel, 0); }
+static void aud_stop_done(void *p) { NgAudio *a = (NgAudio *)((u8 *)p - 4); aud_cb(a, 2, (u32)KErrCancel, 0); }
 static void aud_Stop(NgAudio *a)
 {
     int had = a->qn || a->cqn || a->fifo_live;
@@ -623,7 +625,7 @@ static void aud_Stop(NgAudio *a)
     ng_unpost_arg(A_PUMP(a)); ng_unpost_arg(A_UNDER(a)); ng_unpost_arg(A_COPIED(a)); ng_unpost_arg(a);
     a->qn = 0; a->cqn = 0; a->fifo_live = 0;
     host_audio(2, 0, 0, 0);
-    if (had) ng_post(aud_stop_done, a, 1);
+    if (had) ng_post(aud_stop_done, A_STOPPED(a), 1);
 }
 static const void *aud_Position(NgAudio *a) { static s64 pos; (void)a; return &pos; }
 static void *vt_Audio[] = { 0, 0, aud_dtor, aud_SetAudioPropertiesL, aud_Open, aud_MaxVolume, aud_Volume, aud_SetVolume, aud_SetPriority, aud_WriteL, aud_Stop, aud_Position };

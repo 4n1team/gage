@@ -495,6 +495,13 @@ static u64 e_TParse_NameAndExt(const u32 *t) { return parse_part(t, 5); }
 // ---------------------------------------------------------------- BAFL
 static int file_exists(const void *name) { char p[400]; ng_map_path(name, p, sizeof(p)); int fd = host_fopen(p, 0); if (fd < 0) return 0; host_fclose(fd); return 1; }
 static int e_Bafl_FileExists(const int *fs, const void *name) { (void)fs; return file_exists(name); }
+// cover.png is ours (the picture in the list), not the game's: a game clearing its own "*.png" (Puyo Pop) must not take it along
+static int is_cover(const char *s)
+{
+    const char *c = "cover.png";
+    while (*c && (*s == *c || (*s >= 'A' && *s <= 'Z' && *s + 32 == *c))) { s++; c++; }
+    return !*c && !*s;
+}
 static int e_Bafl_DeleteFile(int *fs, const void *name, u32 sw)
 {
     char p[400], pat[100], *buf; int n, cnt, i; (void)fs; (void)sw;
@@ -513,6 +520,7 @@ static int e_Bafl_DeleteFile(int *fs, const void *name, u32 sw)
         if (*s) *s++ = 0;
         while (*s && *s != '\n') s++;
         if (*s) s++;
+        if (is_cover(nm)) continue;
         if (wild_match(pat, nm)) { ng_snprintf(full, sizeof(full), "%s/%s", p, nm); host_delete(full); }
     }
     ng_free(buf);

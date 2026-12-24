@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>    /* rmdir */
+#include <errno.h>
 #include <zlib.h>      /* the phone: Open C libz.dll */
 #include "ngimport.h"
 
@@ -32,6 +33,49 @@ static void mkdirs(const char *path)
     char t[MAXP]; size_t i; snprintf(t, sizeof t, "%s", path);
     for (i = 3; t[i]; i++) if (t[i] == '/') { t[i] = 0; mkdir(t, 0777); t[i] = '/'; }
     mkdir(t, 0777);
+}
+/* ------------------------------------------------------------------ 0.0.12: where the library is; why a copy failed, in plain words */
+static const char *const LIB[] = { "E:", "F:", "C:/Data", 0 };                     /* mass memory or card, second card, phone memory */
+const char *ngi_library(void)
+{
+    static char p[MAXP]; int i;
+    if (p[0]) return p;
+    for (i = 0; LIB[i]; i++) {
+        char root[16]; snprintf(root, sizeof root, "%s/", LIB[i]);
+        if (LIB[i + 1] && !is_dir(root)) continue;                                  /* no such drive */
+        snprintf(p, sizeof p, "%s/GAGE/games", LIB[i]); mkdirs(p);
+        if (is_dir(p)) break;                                                       /* a card that cannot be written: the next drive */
+    }
+    return p;
+}
+const char *ngi_games_dir(int i)                                                    /* every place that is searched for games, 0 at the end */
+{
+    static const char *const d[] = { "E:/GAGE/games", "F:/GAGE/games", "C:/Data/GAGE/games", "C:/GAGE/games", 0 };
+    return d[i];
+}
+static const char *const INBOX[] = { "E:/GAGE/inbox", "F:/GAGE/inbox", "C:/Data/GAGE/inbox", "C:/GAGE/inbox", 0 };   /* the last one: the installer's, when the app goes to C: */
+static ngi_free_fn g_free;
+void ngi_set_free(ngi_free_fn f) { g_free = f; }
+enum { W_NONE, W_SPACE, W_WRITE, W_RAM };
+static int g_why;
+static void why_write(const char *path) { const int e = errno; if (g_why) return; g_why = (e == ENOSPC || (g_free && g_free(path) >= 0 && g_free(path) < 256 * 1024)) ? W_SPACE : W_WRITE; }
+static void drive_of(const char *p, char *o, size_t n) { snprintf(o, n, "%.2s", p); }
+/* what the user reads on the screen; what = the file, dest = where it had to go */
+static void say_fail(const char *what, const char *dest)
+{
+    char d[8]; drive_of(dest, d, sizeof d);
+    if (g_why == W_SPACE) say("Not enough free space on drive %s for '%s'. Free some space and start again.", d, what);
+    else if (g_why == W_WRITE) say("'%s' could not be saved to %s. Is the memory card locked or removed?", what, dest);
+    else if (g_why == W_RAM) say("The phone has not enough free RAM to unpack '%s'. Close other apps and start again.", what, 0);
+    else say("'%s' is damaged or was not downloaded completely. Copy it to the phone again.", what, 0);
+}
+/* checked before the first file is written, so that a full memory does not leave half a game */
+static int fits(const char *dest, double need, const char *what)
+{
+    double fr = g_free ? g_free(dest) : -1; char d[8], m[64];
+    if (fr < 0 || fr >= need + 512 * 1024) return 1;
+    drive_of(dest, d, sizeof d); snprintf(m, sizeof m, "%s (%d MB needed, %d MB free)", d, (int)(need / 1048576) + 1, (int)(fr / 1048576));
+    say("Not enough free space on drive %s for '%s'. Free some space and start again.", m, what); return 0;
 }
 static void slashes(char *s) { for (; *s; s++) if (*s == '\\') *s = '/'; }
 static const char *base_name(const char *p) { const char *s = strrchr(p, '/'); return s ? s + 1 : p; }
@@ -56,18 +100,19 @@ static int write_file(const char *path, const unsigned char *d, long n)
 {
     char dir[MAXP]; FILE *f; snprintf(dir, sizeof dir, "%s", path);
     { char *s = strrchr(dir, '/'); if (s) { *s = 0; mkdirs(dir); } }
-    f = fopen(path, "wb"); if (!f) return -1;
-    if (n && fwrite(d, 1, (size_t)n, f) != (size_t)n) { fclose(f); return -1; }
-    return fclose(f) ? -1 : 0;
+    errno = 0; f = fopen(path, "wb"); if (!f) { why_write(path); return -1; }
+    if (n && fwrite(d, 1, (size_t)n, f) != (size_t)n) { why_write(path); fclose(f); return -1; }
+    if (fclose(f)) { why_write(path); return -1; }
+    return 0;
 }
 static int copy_file(const char *src, const char *dst)
 {
     FILE *a = fopen(src, "rb"), *b; char dir[MAXP]; static unsigned char buf[65536]; size_t n; int bad = 0;
     if (!a) return -1;
     snprintf(dir, sizeof dir, "%s", dst); { char *s = strrchr(dir, '/'); if (s) { *s = 0; mkdirs(dir); } }
-    b = fopen(dst, "wb"); if (!b) { fclose(a); return -1; }
-    while ((n = fread(buf, 1, sizeof buf, a)) > 0) if (fwrite(buf, 1, n, b) != n) { bad = 1; break; }
-    fclose(a); if (fclose(b)) bad = 1;
+    errno = 0; b = fopen(dst, "wb"); if (!b) { why_write(dst); fclose(a); return -1; }
+    while ((n = fread(buf, 1, sizeof buf, a)) > 0) if (fwrite(buf, 1, n, b) != n) { why_write(dst); bad = 1; break; }
+    fclose(a); if (fclose(b)) { why_write(dst); bad = 1; }
     return bad ? -1 : 0;
 }
 static int copy_tree(const char *src, const char *dst, int depth)
@@ -86,6 +131,18 @@ static int copy_tree(const char *src, const char *dst, int depth)
     return bad;
 }
 
+static double tree_size(const char *src, int depth)
+{
+    DIR *d = opendir(src); struct dirent *e; double t = 0;
+    if (!d) return 0;
+    while ((e = readdir(d)) != NULL) {
+        char s[MAXP];
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(s, sizeof s, "%s/%s", src, e->d_name);
+        if (is_dir(s)) { if (depth < 6) t += tree_size(s, depth + 1); } else { long n = fsize(s); if (n > 0) t += n; }
+    }
+    closedir(d); return t;
+}
 /* the folder name a game gets in <dest>: the .app's name without extension (the same as the game's own folder on the N-Gage) */
 static void game_folder(const char *dest, const char *appname, char *out, size_t n)
 {
@@ -102,7 +159,7 @@ static unsigned file_crc(const char *path)
     while ((n = fread(b, 1, sizeof b, f)) > 0) c = crc32(c, b, (uInt)n);
     fclose(f); return (unsigned)c;
 }
-static int already(const char *dest, const char *appname, long size, unsigned crc)   /* crc 0 = name and size are enough */
+static int already_in(const char *dest, const char *appname, long size, unsigned crc)   /* crc 0 = name and size are enough */
 {
     DIR *d = opendir(dest), *g; struct dirent *e, *f; int hit = 0;
     if (!d) return 0;
@@ -116,6 +173,15 @@ static int already(const char *dest, const char *appname, long size, unsigned cr
     }
     closedir(d);
     return hit;
+}
+
+/* the games of every drive are listed, so a copy on another drive counts too */
+static int already(const char *dest, const char *appname, long size, unsigned crc)
+{
+    int i; const char *g;
+    if (already_in(dest, appname, size, crc)) return 1;
+    for (i = 0; (g = ngi_games_dir(i)) != NULL; i++) if (strcasecmp_ngi(g, dest) && already_in(g, appname, size, crc)) return 1;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ zip (stored and deflate) */
@@ -168,7 +234,7 @@ static unsigned char *zip_read(FILE *f, const ZEnt *e)
     fseek(f, e->local, SEEK_SET); if (fread(h, 1, 30, f) != 30 || u32le(h) != 0x04034b50) return 0;
     off = (long)e->local + 30 + u16le(h + 26) + u16le(h + 28);
     c = (unsigned char *)malloc(e->csize + 1); u = (unsigned char *)malloc(e->usize + 1);
-    if (!c || !u) { free(c); free(u); return 0; }
+    if (!c || !u) { g_why = W_RAM; free(c); free(u); return 0; }
     fseek(f, off, SEEK_SET);
     if (fread(c, 1, e->csize, f) != e->csize) { free(c); free(u); return 0; }
     if (e->method == 0 && e->csize == e->usize) memcpy(u, c, e->usize);
@@ -245,7 +311,8 @@ static int keep_package(const char *path, const char *dest, ngi_stats *st, const
         if (fsize(out) == fsize(path) && file_crc(out) == file_crc(path)) { st->known++; return 0; }
         snprintf(out, sizeof out, "%s/%s_%d%s", dir, stem, k, dot ? dot : "");
     }
-    if (copy_file(path, out)) { say("'%s' could not be copied (is the memory full?)", bn, 0); st->broken++; return 0; }
+    g_why = W_NONE; if (!fits(dest, (double)fsize(path), bn)) { st->broken++; return 0; }
+    if (copy_file(path, out)) { remove(out); say_fail(bn, dir); st->broken++; return 0; }
     say("'%s': %s, kept in the library's packages folder", bn, what); st->packages++;
     return 1;
 }
@@ -327,13 +394,14 @@ static int fat_extract(const Fat *v, const FEnt *e, const char *out)
     unsigned csz = v->spc * v->bps, left = e->size, c = e->clus, guard = 0; unsigned char *b = (unsigned char *)malloc(csz); FILE *o; int bad = 0;
     if (!b) return -1;
     { char dir[MAXP]; char *s; snprintf(dir, sizeof dir, "%s", out); s = strrchr(dir, '/'); if (s) { *s = 0; mkdirs(dir); } }
-    o = fopen(out, "wb"); if (!o) { free(b); return -1; }
+    errno = 0; o = fopen(out, "wb"); if (!o) { why_write(out); free(b); return -1; }
     while (left && guard++ <= v->nclus) {
         unsigned n = left < csz ? left : csz;
-        if (!fat_read_clus(v, c, b, n) || fwrite(b, 1, n, o) != n) break;
+        if (!fat_read_clus(v, c, b, n)) break;
+        if (fwrite(b, 1, n, o) != n) { why_write(out); break; }
         left -= n; c = fat_next(v, c); }
     if (left) bad = -1;
-    if (fclose(o)) bad = -1;
+    if (fclose(o)) { why_write(out); bad = -1; }
     free(b); return bad;
 }
 static int fat_copy_tree(const Fat *v, unsigned clus, const char *dst, const char *last, int depth)
@@ -354,8 +422,8 @@ static void fat_walk(const Fat *v, unsigned clus, const char *dest, int depth, c
     for (i = 0; i < n && app < 0; i++) if (!(e[i].attr & 0x10) && ends_with(e[i].name, ".app") && !skip_app(e[i].name)) app = i;
     if (app >= 0) {
         char tmp[MAXP], gdir[MAXP], q[MAXP]; unsigned crc; int k;
-        mkdirs(dest); snprintf(tmp, sizeof tmp, "%s/.ngi_app", dest);
-        if (fat_extract(v, &e[app], tmp)) { say("'%s': the game inside cannot be read (damaged image?)", image, 0); st->broken++; }
+        g_why = W_NONE; mkdirs(dest); snprintf(tmp, sizeof tmp, "%s/.ngi_app", dest);
+        if (fat_extract(v, &e[app], tmp)) { say_fail(image, dest); st->broken++; }
         else if (!app_uid(tmp)) { say("'%s': %s is not an N-Gage game", image, e[app].name); st->foreign++; }
         else if (already(dest, e[app].name, (long)e[app].size, crc = file_crc(tmp))) st->known++;
         else {
@@ -363,7 +431,7 @@ static void fat_walk(const Fat *v, unsigned clus, const char *dest, int depth, c
             { char base[MAXP]; snprintf(base, sizeof base, "%s", gdir);
               for (k = 2; k < 10; k++) { snprintf(q, sizeof q, "%s/%s", gdir, e[app].name); if (fsize(q) < 0 || (fsize(q) == (long)e[app].size && file_crc(q) == crc)) break; snprintf(gdir, sizeof gdir, "%s_%d", base, k); } }
             snprintf(q, sizeof q, "%s/%s", gdir, e[app].name);
-            if (fat_copy_tree(v, clus, gdir, e[app].name, 0) || fat_extract(v, &e[app], q)) { say("'%s': %s could not be copied completely", image, e[app].name); st->broken++; }
+            if (fat_copy_tree(v, clus, gdir, e[app].name, 0) || fat_extract(v, &e[app], q)) { if (g_why) remove(q); say_fail(image, dest); st->broken++; }
             else { say("added %s from %s", e[app].name, image); st->added++; }
         }
         remove(tmp);
@@ -400,27 +468,30 @@ static int import_zip(const char *path, const char *dest, ngi_stats *st)
     const int bundled = !strcasecmp_ngi(base_name(path), "BrickAttack.zip") && strstr(path, "inbox") != NULL; const int broken0 = st->broken;
     if (!f) return 0;
     v = zip_dir(f, &n);
-    if (!v) { say("'%s' is not a zip file that can be read (damaged or unfinished download?)", base_name(path), 0); st->broken++; fclose(f); return 0; }
+    if (!v) { g_why = W_NONE; say_fail(base_name(path), dest); st->broken++; fclose(f); return 0; }
     { static int depth = 0;                                               /* what is inside the archive: another zip, an installer, a Java game, a card image */
       if (depth < 3) for (i = 0; i < n; i++) {
         static const char *const ext[] = { ".zip", ".sis", ".sisx", ".jar", ".jad", ".img", ".mmc", ".bin", 0 }; int x; const char *bn = base_name(v[i].name);
         for (x = 0; ext[x] && !ends_with(bn, ext[x]); x++) {}
         if (!ext[x] || (x == 7 && v[i].usize < 4u * 1024 * 1024)) continue;      /* small .bin files are game data */
-        { unsigned char *d = zip_read(f, &v[i]); char dir[MAXP], tmp[MAXP];
-          if (!d) { say("'%s': %s inside cannot be unpacked (damaged zip?)", base_name(path), bn); st->broken++; continue; }
+        { unsigned char *d; char dir[MAXP], tmp[MAXP]; g_why = W_NONE; if (!fits(dest, (double)v[i].usize, base_name(path))) { st->broken++; continue; } d = zip_read(f, &v[i]);
+          if (!d) { say_fail(base_name(path), dest); st->broken++; continue; }
           snprintf(dir, sizeof dir, "%s/.ngi_inner%d", dest, depth); snprintf(tmp, sizeof tmp, "%s/%s", dir, bn);
           if (!write_file(tmp, d, (long)v[i].usize)) { int before = st->added; depth++; import_any(tmp, dest, st); depth--; added += st->added - before; }
+          else { say_fail(base_name(path), dest); st->broken++; }
           remove(tmp); rmdir(dir); free(d); } } }
     for (i = 0; i < n; i++) {                                             /* every .app inside is one game; its folder is the game */
         const char *bn = base_name(v[i].name); unsigned char *d; unsigned uid; char pre[MAXP], gdir[MAXP];
         size_t pl;
         if (!ends_with(v[i].name, ".app") || skip_app(bn)) continue;
         if (!bundled && already(dest, bn, (long)v[i].usize, v[i].crc)) { st->known++; continue; }
-        d = zip_read(f, &v[i]);
-        if (!d) { say("'%s': the game inside cannot be unpacked (damaged zip?)", base_name(path), 0); st->broken++; continue; }
+        g_why = W_NONE; d = zip_read(f, &v[i]);
+        if (!d) { say_fail(base_name(path), dest); st->broken++; continue; }
         uid = app_uid_mem(d, (long)v[i].usize);
         if (!uid) { free(d); say("'%s': %s is not an N-Gage game", base_name(path), bn); st->foreign++; continue; }
         snprintf(pre, sizeof pre, "%s", v[i].name); pl = bn - v[i].name; pre[pl] = 0;   /* "folder/" of the .app */
+        { double need = 0; for (j = 0; j < n; j++) if (!strncmp(v[j].name, pre, pl)) need += v[j].usize;
+          if (!fits(dest, need, base_name(path))) { free(d); st->broken++; continue; } }
         game_folder(dest, bn, gdir, sizeof gdir);
         { char q[MAXP], base[MAXP]; int k; snprintf(base, sizeof base, "%s", gdir);          /* another version of a game with the same file name gets its own folder */
           for (k = 2; !bundled && k < 10; k++) {   /* the game that ships with the app is updated in its own folder: saves stay */ snprintf(q, sizeof q, "%s/%s", gdir, bn); if (fsize(q) < 0 || (fsize(q) == (long)v[i].usize && file_crc(q) == v[i].crc)) break; snprintf(gdir, sizeof gdir, "%s_%d", base, k); } }
@@ -434,8 +505,8 @@ static int import_zip(const char *path, const char *dest, ngi_stats *st)
             if (x) free(x);
           }
           if (!bad) { char out[MAXP]; snprintf(out, sizeof out, "%s/%s", gdir, v[i].name + pl);   /* the .app last: its presence means the game is complete */
-            if (write_file(out, d, (long)v[i].usize)) bad = 1; }
-          if (bad) { say("'%s': some files of %s could not be unpacked (damaged zip, or the memory is full)", base_name(path), bn); st->broken++; }
+            if (write_file(out, d, (long)v[i].usize)) { bad = 1; remove(out); } }
+          if (bad) { say_fail(base_name(path), dest); st->broken++; }
           else { say("added %s from %s", bn, base_name(path)); st->added++; added++; } }
         free(d);
     }
@@ -452,7 +523,7 @@ static int import_sis(const char *path, const char *dest, ngi_stats *st)
     if (!f) return 0;
     fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET);
     if (sz < 0x64 || sz > 96L * 1024 * 1024) { fclose(f); return 0; }
-    b = (unsigned char *)malloc(sz); if (!b) { fclose(f); return 0; }
+    g_why = W_NONE; b = (unsigned char *)malloc(sz); if (!b) { g_why = W_RAM; say_fail(base_name(path), dest); st->broken++; fclose(f); return 0; }
     if (fread(b, 1, sz, f) != (size_t)sz) { free(b); fclose(f); return 0; }
     fclose(f);
     if (u32le(b + 4) == 0x10201A7A) { say("'%s' is a newer Symbian installer, not an N-Gage game", base_name(path), 0); st->foreign++; free(b); return 0; }
@@ -487,8 +558,9 @@ static int import_sis(const char *path, const char *dest, ngi_stats *st)
         else if (type == 3 || type == 4) oo += 8 + u32le(b + oo + 4);
         else oo += 4; } }
     game_folder(dest, appname, gdir, sizeof gdir);
-    /* pass 2: unpack every file under the game's folder */
-    { int bad = 0, gotapp = 0;
+    /* pass 2: unpack every file under the game's folder; a .sis is packed about 2:1, twice its size is the room it needs */
+    if (!fits(dest, (double)sz * ((opts & 0x8) ? 1 : 2), base_name(path))) { st->broken++; free(b); return 0; }
+    { int bad = 0, gotapp = 0; char appout[MAXP]; long had; snprintf(appout, sizeof appout, "%s/%s", gdir, appname); had = fsize(appout);
       for (o = fptr, i = 0; i < nfiles && o + 4 <= (unsigned)sz; i++) {
         unsigned type = u32le(b + o);
         if (type == 0 || type == 1) {
@@ -503,7 +575,7 @@ static int import_sis(const char *path, const char *dest, ngi_stats *st)
             if (fp > (unsigned)sz || flen > (unsigned)sz - fp || olen > 0x4000000) { bad = 1; continue; }
             { char out[MAXP]; unsigned char *u; snprintf(out, sizeof out, "%s/%s", gdir, dn + strlen(appdir));
               if (opts & 0x8) { if (write_file(out, b + fp, flen)) bad = 1; else if (ends_with(dn, appname)) gotapp = app_uid_mem(b + fp, flen) != 0; continue; }
-              u = (unsigned char *)malloc(olen + 1);
+              u = (unsigned char *)malloc(olen + 1); if (!u && !g_why) g_why = W_RAM;
               if (!u || inflate_zlib(b + fp, flen, u, olen) || write_file(out, u, olen)) bad = 1;
               else if (ends_with(dn, appname)) gotapp = app_uid_mem(u, olen) != 0;
               free(u); }
@@ -511,7 +583,7 @@ static int import_sis(const char *path, const char *dest, ngi_stats *st)
         else if (type == 3 || type == 4) o += 8 + u32le(b + o + 4);
         else o += 4;
       }
-      if (bad || !gotapp) { say("'%s': the game could not be unpacked completely (damaged installer?)", base_name(path), 0); st->broken++; }
+      if (bad || !gotapp) { if (had < 0 && (g_why || !gotapp)) remove(appout); say_fail(base_name(path), dest); st->broken++; }   /* without its .app half a game is not listed */
       else { say("added %s from %s", appname, base_name(path)); st->added++; added = 1; } }
     free(b);
     return added;
@@ -526,24 +598,26 @@ static int import_folder(const char *dir, const char *appname, const char *dest,
     if (already(dest, appname, fsize(app), 0)) { st->known++; return 0; }
     if (!app_uid(app)) { say("%s in %s is not an N-Gage game", appname, dir); st->foreign++; return 0; }
     game_folder(dest, appname, gdir, sizeof gdir);
-    if (copy_tree(dir, gdir, 0)) { say("%s could not be copied completely (is the memory full?)", appname, 0); st->broken++; return 0; }
+    g_why = W_NONE; if (!fits(dest, tree_size(dir, 0), appname)) { st->broken++; return 0; }
+    { char out[MAXP]; long had; snprintf(out, sizeof out, "%s/%s", gdir, appname); had = fsize(out);
+      if (copy_tree(dir, gdir, 0)) { if (had < 0 && (g_why || fsize(out) != fsize(app))) remove(out); say_fail(appname, dest); st->broken++; return 0; } }
     say("added %s from %s", appname, dir); st->added++;
     return 1;
 }
-static int skip_dir(const char *p, const char *dest)
+static int skip_dir(const char *p, const char *dest, int depth)
 {
     static const char *const no[] = { "/private", "/sys", "/resource", "/system/data", "/system/libs", "/system/fonts", "/system/install", "/system/temp", "/an1/logs", "/an1/ngage", 0 };
     int i; size_t dl = strlen(dest);
     if (!strncasecmp_ngi(p, dest, dl) && p[dl]) return 1;                       /* our own games (the folder itself is walked when it is the root) */
     { size_t pl = strlen(p), dl2 = strlen(dest);   /* the user's games folder (E:/GAGE/games or C:/Data/GAGE/games): listed as it is */
-      if (pl >= 11 && !strcasecmp_ngi(p + pl - 11, "/gage/games") && !(dl2 >= 11 && !strcasecmp_ngi(dest + dl2 - 11, "/gage/games"))) return 1; }   /* the user's games folder: listed as it is */
+      if (pl >= 11 && !strcasecmp_ngi(p + pl - 11, "/gage/games") && (depth > 0 || !(dl2 >= 11 && !strcasecmp_ngi(dest + dl2 - 11, "/gage/games")))) return 1; }   /* the user's games folder: listed as it is */
     for (i = 0; no[i]; i++) if (!strcasecmp_ngi(p + 2, no[i])) return 1;
     return 0;
 }
 static void walk(const char *dir, const char *dest, int depth, ngi_stats *st)
 {
     DIR *d; struct dirent *e; char app[128] = "";
-    if (depth > 5 || skip_dir(dir, dest)) return;
+    if (depth > 5 || skip_dir(dir, dest, depth)) return;
     d = opendir(dir); if (!d) return;
     while ((e = readdir(d)) != NULL) {                                          /* files first: a game folder, an archive */
         char p[MAXP];
@@ -579,6 +653,13 @@ void ngi_scan(const char *const *roots, const char *dest, ngi_stats *st, ngi_log
     int i; g_log = log; g_ctx = ctx; memset(st, 0, sizeof *st);
     mkdirs(dest);
     for (i = 0; roots[i]; i++) if (is_dir(roots[i])) walk(roots[i], dest, 0, st);
+}
+/* 0.0.12: every start - archives in each drive's games folder are unpacked right there, every inbox goes to the library in use */
+void ngi_scan_library(ngi_stats *st, ngi_log_fn log, void *ctx)
+{
+    int i; const char *lib = ngi_library(), *g; g_log = log; g_ctx = ctx; memset(st, 0, sizeof *st);
+    for (i = 0; (g = ngi_games_dir(i)) != NULL; i++) if (is_dir(g)) walk(g, g, 0, st);
+    for (i = 0; INBOX[i]; i++) if (is_dir(INBOX[i])) walk(INBOX[i], lib, 0, st);
 }
 int ngi_import_file(const char *path, const char *dest, ngi_stats *st, ngi_log_fn log, void *ctx)
 {

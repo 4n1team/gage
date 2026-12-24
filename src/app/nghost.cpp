@@ -48,20 +48,24 @@ static volatile int gAudStreamUp = 0;
 static int gUserVolume = 60;            // percent
 static bool gMute = false;              // autotest runs and background: no sound at all
 static bool gBackground = false;
+// 0.0.12: what happened to the sound of the last game, kept after it ends (log and "Report a bug")
+static volatile int gAsAsked = 0, gAsBytes = 0; static int gAsOpenErr = 0, gAsPropErr = 0, gAsPlayErr = 0, gAsWrites = 0, gAsErrors = 0, gAsVol = 0, gAsMax = 0, gAsTries = 0; static bool gAsOpen = false;
 
 class NgAudioOut : public MMdaAudioOutputStreamCallback
 {
 public:
-    NgAudioOut() : iWrites(0), iErrors(0), iStream(0), iOpen(false), iOpening(false), iBusy(false), iPrimed(false), iDes(0, 0) {}
+    NgAudioOut() : iWrites(0), iErrors(0), iStream(0), iRetryAt(0), iOpen(false), iOpening(false), iBusy(false), iPrimed(false), iDes(0, 0) {}
     virtual ~NgAudioOut() { Close(); }
     void Close() { if (iStream) { if (iOpen) iStream->Stop(); delete iStream; iStream = 0; } iOpen = iOpening = iBusy = false; }
     void Pump()
     {
+        // another program held the sound, or the phone refused: ask again, 5 times 1.5 s apart, then every 5 s while the game runs
+        if (iRetryAt && (TInt)(User::NTickCount() - iRetryAt) >= 0) { iRetryAt = 0; if (gAudStreamUp) { host_log("audio: trying again"); gAudOpenReq = 1; } }
         if (gAudOpenReq) {
-            gAudOpenReq = 0;
+            gAudOpenReq = 0; iRetryAt = 0;
             Close();
             TRAPD(err, iStream = CMdaAudioOutputStream::NewL(*this));
-            if (err != KErrNone || !iStream) { char b[80]; sprintf(b, "audio: stream create failed %d", err); host_log(b); iStream = 0; return; }
+            if (err != KErrNone || !iStream) { char b[80]; sprintf(b, "audio: stream create failed %d", err); host_log(b); iStream = 0; gAsOpenErr = err; Retry(); return; }
             iSettings.iSampleRate = RateEnum(gAudRate);
             iSettings.iChannels = gAudCh == 2 ? TMdaAudioDataSettings::EChannelsStereo : TMdaAudioDataSettings::EChannelsMono;
             iSettings.iCaps = TMdaAudioDataSettings::ESampleRateFixed | iSettings.iSampleRate;
@@ -80,25 +84,34 @@ public:
         TInt maxVol = iStream->MaxVolume();
         TInt gm = gAudGameVolMax > 0 ? gAudGameVolMax : 9;
         TInt v = (gMute || gBackground || gAudGameVol <= 0) ? 0 : (TInt)(((TInt64)maxVol * gUserVolume * (gm + gAudGameVol)) / (200 * gm));
-        iStream->SetVolume(v);
+        if (v == 0 && !gMute && !gBackground && gAudGameVol > 0 && gUserVolume > 0) v = 1;      // phones with a 0..10 scale: a low setting is quiet, not silent
+        iStream->SetVolume(v); gAsVol = v; gAsMax = maxVol;
     }
     virtual void MaoscOpenComplete(TInt aError)
     {
         iOpening = false;
         char b[160];
-        if (aError != KErrNone) { sprintf(b, "audio: open failed %d", aError); host_log(b); return; }
+        if (aError != KErrNone) { sprintf(b, "audio: open failed %d at %d Hz ch %d", aError, (int)gAudRate, (int)gAudCh); host_log(b); gAsOpenErr = aError; gAsOpen = false; Retry(); return; }
         TRAPD(err, iStream->SetAudioPropertiesL(iSettings.iSampleRate, iSettings.iChannels));
         iStream->SetPriority(EMdaPriorityNormal, EMdaPriorityPreferenceTimeAndQuality);
-        iOpen = true;
+        gRingTail = gRingHead; iPrimed = false;       // what piled up while there was no stream is old: do not play it late
+        iOpen = true; gAsOpen = true; gAsOpenErr = 0; gAsPropErr = err;
         ApplyVolume();
         sprintf(b, "audio: stream open %d Hz ch %d, SetAudioProperties %d, device max volume %d, stream volume %d%s", (int)gAudRate, (int)gAudCh, err,
                 iStream->MaxVolume(), iStream->Volume(), gMute ? " (muted)" : "");
         host_log(b);
     }
-    virtual void MaoscBufferCopied(TInt aError, const TDesC8 &) { iBusy = false; if (aError != KErrNone && aError != KErrAbort) iErrors++; if (aError == KErrNone) Feed(); }
-    virtual void MaoscPlayComplete(TInt) { iBusy = false; }
+    virtual void MaoscBufferCopied(TInt aError, const TDesC8 &) { iBusy = false; if (aError != KErrNone && aError != KErrAbort) iErrors++; if (aError == KErrNone) { gAsTries = 0; Feed(); } }
+    virtual void MaoscPlayComplete(TInt aError)
+    {
+        iBusy = false;
+        if (aError == KErrNone || aError == KErrUnderflow || aError == KErrCancel || aError == KErrAbort) return;     // the normal ends
+        char b[80]; sprintf(b, "audio: playback stopped by the phone, err %d", aError); host_log(b); gAsPlayErr = aError; iOpen = false; Retry();
+    }
     int iWrites, iErrors;
 private:
+    void Retry() { { iRetryAt = User::NTickCount() + (gAsTries++ < 5 ? 1500 : 5000); if (!iRetryAt) iRetryAt = 1; } }
+    TUint32 iRetryAt;
     static TInt RateEnum(int hz)
     {
         switch (hz) {
@@ -120,7 +133,7 @@ private:
         gRingTail = (tail + n) & (RING_SIZE - 1);
         iDes.Set(iBuf, n);
         TRAPD(err, iStream->WriteL(iDes));
-        if (err == KErrNone) { iBusy = true; iWrites++; } else iErrors++;
+        if (err == KErrNone) { iBusy = true; iWrites++; gAsWrites++; } else { iErrors++; if (gAsErrors++ < 3) { char b[64]; sprintf(b, "audio: write failed %d", err); host_log(b); } }
     }
     CMdaAudioOutputStream *iStream;
     TMdaAudioDataSettings iSettings;
@@ -134,6 +147,16 @@ void nghostAudioClose()
 {
     if (gAudio) { char b[80]; sprintf(b, "audio: closed, %d writes, %d errors", gAudio->iWrites, gAudio->iErrors); host_log(b); gAudio->Close(); gAudio->iWrites = gAudio->iErrors = 0; }
     gRingHead = gRingTail = 0; gAudStreamUp = 0;
+}
+void nghostAudioNewGame() { gBackground = false; gAsAsked = gAsBytes = 0; gAsOpenErr = gAsPropErr = gAsPlayErr = gAsWrites = gAsErrors = gAsVol = gAsMax = gAsTries = 0; gAsOpen = false; }
+const char *nghostAudioStatus()
+{
+    static char s[128];
+    if (!gAsAsked) sprintf(s, "not used by the game");
+    else if (gAsOpenErr) sprintf(s, "refused by phone, %d Hz, err %d", (int)gAudRate, gAsOpenErr);
+    else if (gAsPlayErr && !gAsOpen) sprintf(s, "stopped by phone, err %d", gAsPlayErr);
+    else sprintf(s, "%d Hz %s, level %d/%d, %s%d-%d-%d-%d", (int)gAudRate, gAudCh == 2 ? "st" : "mono", gAsVol, gAsMax, gAsBytes ? "data " : "NO DATA ", gAsWrites, gAsErrors, gAsPropErr, gAsPlayErr);
+    return s;
 }
 void nghostSetMute(bool m) { gMute = m; gAudVolDirty = 1; }
 void nghostSetBackground(bool b) { gBackground = b; gAudVolDirty = 1; nghostPushKey(b ? -1 : -2, 0); }
@@ -373,10 +396,10 @@ int host_quit(void) { return gQuit; }
 void host_audio(int op, const void *data, int a, int b)
 {
     switch (op) {
-    case 0: if (gAudStreamUp && gAudRate == a && gAudCh == b) break;      // some games re-create their stream several times a second: keep ours
+    case 0: gAsAsked = 1; if (gAudStreamUp && gAudRate == a && gAudCh == b) break;      // some games re-create their stream several times a second: keep ours
             gAudRate = a; gAudCh = b; gAudOpenReq = 1; gAudStreamUp = 1; break;
     case 1: {
-        const unsigned char *p = (const unsigned char *)data;
+        const unsigned char *p = (const unsigned char *)data; gAsBytes = 1;
         int head = gRingHead, space = (gRingTail - head - 1) & (RING_SIZE - 1);
         if (a > space) a = space & ~1;                       // device is behind: drop the tail of this buffer
         for (int i = 0; i < a; i++) gRing[(head + i) & (RING_SIZE - 1)] = p[i];

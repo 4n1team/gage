@@ -2,6 +2,7 @@
 // UID3 0xE0A11841. One QGLWidget: the 640x360 UI (launcher list or the N-Gage skin) is painted upright into a QImage and
 // shown as a texture; the game's 176x208 frame is a second texture drawn at 1.5x inside the skin. Reversed landscape = the
 // same quads rotated by 180 degrees. The game itself runs on its own thread (nghost.cpp); nothing here touches it directly.
+#include "ngstick.h"
 #include <QApplication>
 #include <QtOpenGL/QGLWidget>
 #include <QPainter>
@@ -115,9 +116,19 @@ static QString padFile(const QString &gameDir)
     if (!QFile::exists(to) && QFile::exists(gameDir + "/pad.txt")) QFile::copy(gameDir + "/pad.txt", to);
     return to;
 }
-static QString gGamesDir() { static QString g; if (g.isEmpty()) g = QDir("E:/").exists() ? QString("E:/GAGE/games") : QString("C:/Data/GAGE/games"); return g; }
+static QString gGamesDir() { return QString::fromLatin1(ngi_library()); }   // 0.0.12: E:, F: or C:/Data, whichever the phone has
+static double freeBytes(const char *path)       // its own file session: called from the import thread
+{
+    RFs fs; if (fs.Connect() != KErrNone) return -1;
+    TVolumeInfo vi; TInt d = 0; const TInt r = RFs::CharToDrive(TChar((TUint)(unsigned char)path[0]), d) == KErrNone ? fs.Volume(vi, d) : KErrNotFound;
+    fs.Close(); return r == KErrNone ? (double)vi.iFree : -1.0;
+}
 static QString gInboxDir() { return QDir::cleanPath(gGamesDir() + "/../inbox"); }   // the library: games, inbox (drop anything here), packages; no ".." on Symbian
 static QString gGamesDirShown() { QString t = gGamesDir(); t.replace('/', '\\'); return t; }
+// 0.0.12: how to get there. C:/Data is not a USB drive: the phone's File manager shows it as the phone memory
+static const char *const *putHints() { static const char *const usb[] = { "Connect the phone by USB", "or use the File manager.", "One folder, .zip or .sis per game.", "Unpack .rar / .7z on a computer.", 0 };
+    static const char *const mem[] = { "Open the phone's File manager:", "phone memory, GAGE, games.", "One folder, .zip or .sis per game.", "Unpack .rar / .7z on a computer.", 0 };
+    return gGamesDir().startsWith("C:") ? mem : usb; }
 class ImportThread : public QThread {
 public:
     QMutex mx; QStringList msgs; ngi_stats st; QString one; bool full; ImportThread() : full(false) {}
@@ -126,7 +137,7 @@ public:
         memset(&st, 0, sizeof st);
         if (!one.isEmpty()) { const QByteArray dd = gGamesDir().toUtf8(); ngi_import_file(one.toUtf8().constData(), dd.constData(), &st, cb, this); return; }
         // 13.12: our own games folder E:/GAGE/games (folders stay where they are, .zip/.sis unpack there)
-        if (!full) { const QByteArray g = gGamesDir().toUtf8(), in = gInboxDir().toUtf8(); const char *mine[] = { g.constData(), in.constData(), 0 }; ngi_scan(mine, g.constData(), &st, cb, this); return; }
+        if (!full) { ngi_scan_library(&st, cb, this); return; }
         // empty list + OK: the old search over the whole memory card and phone memory (folders, System/Apps dumps, .zip, .sis)
         static const char *const roots[] = { "E:", "F:", "C:/Data", 0 };
         { const QByteArray dd = gGamesDir().toUtf8(); ngi_scan(roots, dd.constData(), &st, cb, this); }
@@ -136,7 +147,7 @@ public:
 #include "gage_ver.h"
 static bool gOldSet = false; static QString gLastGame, gLastCode;   // for "Report a bug"   // autotest: the pre-09.12 settings look, for before/after shots
 static bool gVibraLocked = false;   // the phone refused the last pulse with KErrLocked (the factory lock while a charger is connected)
-static CHWRMVibra *gVibra = 0; static bool gVibraTried = false, gTickOn = false, gGameVibraOn = false;   // 0.0.11: all vibration is off until the user turns it on
+static CHWRMVibra *gVibra = 0; static bool gVibraTried = false, gTickOn = false, gTickStrong = false, gGameVibraOn = false;
 // 13.12: the phone's own switch (profile "Vibrating alert", HWRM cenrep 0x10200C8B key 1); off = every StartVibraL is refused
 #include <centralrepository.h>
 static int phoneVibraOn()
@@ -145,16 +156,29 @@ static int phoneVibraOn()
     if (!tried) { tried = true; TRAPD(e, cr = CRepository::NewL(TUid::Uid(0x10200C8B))); (void)e; }
     TInt v = 1; if (cr) cr->Get(1, v); return v ? 1 : 0;
 }
-static void vibra(int ms, int intensity)
+static bool vibra(int ms, int intensity)      // true = the motor took it
 {
     if (!gVibraTried) { gVibraTried = true; TRAPD(err, gVibra = CHWRMVibra::NewL()); LOG(QString("vibra: motor %1 (err %2)").arg(gVibra ? "ready" : "not available").arg(err)); }
-    if (!gVibra) return;
-    if (ms <= 0) { TRAP_IGNORE(gVibra->StopVibraL()); return; }   // 0 = stop
+    if (!gVibra) return false;
+    if (ms <= 0) { TRAP_IGNORE(gVibra->StopVibraL()); return true; }   // 0 = stop
     QElapsedTimer vt; vt.start();
-    TRAPD(ve, gVibra->StartVibraL(ms, qBound(1, intensity, 100)));
+    TRAPD(ve, if (intensity > 0) gVibra->StartVibraL(ms, qMin(intensity, 100)); else gVibra->StartVibraL(ms));     // 0 = the phone's own strength
     gVibraLocked = (ve == -22);
     static int nerr = 0; if (ve && nerr++ < 3) LOG(QString("vibra: refused by the phone (err %1), profile vibra %2").arg(ve).arg(phoneVibraOn()));
     if (vt.elapsed() > 8) LOG(QString("vibra: StartVibraL took %1 ms").arg(vt.elapsed()));
+    return ve == KErrNone;
+}
+// 0.0.12: a game's vibration. The game runs on a thread of its own, the motor belongs to the interface thread: the wish is left here
+// and carried out by the timer. A new pulse replaces the old one, nothing adds up; it stops with the game and in the background.
+static QMutex gGvMx; static bool gGvWish = false; static int gGvMs = 0, gGvInt = 0; static bool gGvOn = false; static QElapsedTimer gGvT; static int gGvLen = 0;
+static void gameVibraStop() { { QMutexLocker l(&gGvMx); gGvWish = false; } if (gGvOn) { gGvOn = false; vibra(0, 0); LOG("vibra: game pulse stopped"); } }
+static bool gameVibraActive() { if (gGvOn && gGvT.elapsed() >= gGvLen) gGvOn = false; return gGvOn; }
+static void gameVibraPump(bool allowed)
+{
+    int ms, in; { QMutexLocker l(&gGvMx); if (!gGvWish) return; gGvWish = false; ms = gGvMs; in = gGvInt; }
+    if (ms <= 0) { if (gGvOn) { gGvOn = false; vibra(0, 0); } return; }
+    if (!allowed || !gGameVibraOn) return;
+    gGvLen = qMin(ms, 5000); gGvT.start(); gGvOn = vibra(gGvLen, in);
 }
 // button tick: the system's own touch feedback (short, crisp, follows the phone's tactile setting); vibra 12 ms only if it is not there
 static MTouchFeedback *gFb = 0; static bool gFbTried = false;
@@ -163,9 +187,12 @@ static void tick()
     if (!gFbTried) { gFbTried = true; gFb = MTouchFeedback::Instance(); if (!gFb) { TRAPD(e, gFb = MTouchFeedback::CreateInstanceL()); (void)e; } LOG(QString("tick: touch feedback %1").arg(gFb ? "system" : "missing, vibra fallback")); }
     // 12.12: the owner felt nothing on the pad in games (normal profile). The system feedback depends on the phone's tactile setting and
     // on the control under the finger, so the pad's own tick goes to our motor, always; "Tick" in GAGE settings switches it.
-    (void)gFb; static int n = 0; if (++n <= 3) LOG(QString("tick: motor %1").arg(n));
+    // 0.0.12: one tick, not two. A user felt "lots of vibration": the system feedback and a full 40 ms motor pulse came together.
+    // Soft = the system feedback, a short weak pulse where there is none; Strong = the motor, the feedback only if the motor refuses.
+    if (gameVibraActive()) return;       // the game is vibrating right now: do not cut it or add to it
+    if (gTickStrong) { if (vibra(40, 100)) return; }
+    else if (!gFb || !gFb->TouchFeedbackSupported()) { vibra(12, 40); return; }
     if (gFb) { TRAPD(fe, gFb->InstantFeedback(ETouchFeedbackBasic)); (void)fe; }   // 20.12: the motor refuses (KErrLocked) on the 808; the system feedback is accepted
-    vibra(40, 100);
 }
 
 // ---------------------------------------------------------------- 0.6.15: interface sounds and haptic patterns, in step with each other
@@ -269,7 +296,7 @@ static QList<FxTick> gFxQ; static qint64 gFxT0 = 0; static bool gFxOnSound = fal
 static void fxHaptic(int kind)
 {
     if (!gTickOn) return;
-    if (kind >= 2) { vibra(25, 100); return; }
+    if (kind >= 2 && gTickStrong) { vibra(25, 100); return; }
     tick();   // system feedback; light uses it too (the 808 plays Basic and Sensitive alike)
     (void)kind;
 }
@@ -293,8 +320,8 @@ static unsigned gOldTex = 0; static qint64 gTransT0 = 0; static int gTransDir = 
 static QImage gUiPrev;   // what the UI texture holds now (cleared when GL starts over)
 static int gStartIdx = -1; static qint64 gStartAt = 0;
 static QList<FxTick> gCryTicks; static int gCryStart = 380;
-// called by the core when a game drives the old vibra API (VibraCtrl): same length and strength where the game gives them
-extern "C" void nghostVibra(int ms, int intensity) { if (gGameVibraOn) vibra(qMin(ms, 5000), intensity > 0 ? intensity : 80); }
+// called by the core, on the game thread, when a game drives the old vibra API (VibraCtrl): the game's length; its strength, or 0 = the phone's own
+extern "C" void nghostVibra(int ms, int intensity) { QMutexLocker l(&gGvMx); gGvMs = ms; gGvInt = intensity; gGvWish = true; }
 struct Game { QString name, dir, app, status; int preset; QImage cover; bool coverIsShot; };
 static QImage aifIcon(const QString &dir);
 // what is known about each game: file name of its .app (lower case), title, key preset, status shown in the list
@@ -383,7 +410,7 @@ private:
     bool iM3; QHash<QString, QImage> iA; QHash<int, QImage> iRowCache;
     bool loadMenu3(); void paintMenu3(QPainter &p); void paintMenu3P(QPainter &p); void menu3Key(int sc); void menu3Tap(float x, float y); int menu3Slot(float x, float y) const;
     int menu3Rows() const; int menu3Max() const; void menu3Visible(); void drawLed(QPainter &p, int x, int y, int kind, bool sel); void startImport(const QString &one, bool full = false);
-    QString iBrDir, iAddSource; int iBrPage; void openAddGame(); QStringList brItems() const; int brRows() const; void paintFiles(QPainter &p); void paintAsk(QPainter &p); void paintLocked(QPainter &p); void filesTap(float x, float y); void askTap(float x, float y);
+    QString iBrDir, iAddSource; int iBrPage; void openAddGame(); QStringList brItems() const; int brRows() const; void paintFiles(QPainter &p); void paintAsk(QPainter &p); void paintLocked(QPainter &p); QString iProblem, iProblemNext; void showProblem(); void paintProblem(QPainter &p); void filesTap(float x, float y); void askTap(float x, float y);
     bool carousel() const { return iScreen == 0 && (!iPortrait || iM3); }
     bool bare() const { return iInGame && !iPortrait && !iMap && iBareMode == 0 && iHwSeen; }
     ImportThread *iImport; void importDone();
@@ -400,7 +427,7 @@ private:
     QStringList iAuto; int iAutoPos; qint64 iAutoNext; int iAutoKeyUp; bool iAutoQuit;
     bool iTapDown; int iTapRow; int iMinute; bool iRotForced; int iPage;
     float iScroll, iVel, iPressY, iLastY, iPressX; bool iPress, iDrag; int iScreen; int iRotMode; int iSkin;
-    int iDx, iDy, iDr, iDhit, iDok, iDdead; const Key *iOvKeys; bool iStick, iStickOk; QPointF iStickO, iStickLast; int iStickSec;
+    int iDx, iDy, iDr, iDhit, iDok, iDdead; const Key *iOvKeys; bool iStick, iStickOk, iStickArm, iStickRest; QPointF iStickLand; bool stickTouch(const QPointF &p, double leash, double dead); QPointF iStickO, iStickLast; int iStickSec;
     bool ergo() const { return iSkin == 2; }
     int maxScroll() const { int m = iGames.count() * 54 - (uiH() - 56); return m > 0 ? m : 0; }
     void clampScroll() { if (iScroll < 0) { iScroll = 0; iVel = 0; } if (iScroll > maxScroll()) { iScroll = (float)maxScroll(); iVel = 0; } }
@@ -424,13 +451,13 @@ NgView::NgView()
     iCar = 0; iCur = 0; iHwSeen = iWantMap = false; iBareMode = 0; iPressSlot = 0; iScaleMode = 0; iImport = 0; iM3 = false; iSplashT0 = 0; iSplashF = QFile::exists(A("/_skin/ui/splash_f9_hold.png")) && true ? 0 : -1; iShotScore = 0; iGameIdx = -1; iGameStart = iShotNext = 0;
     { QFile zf(S("/scale.txt")); if (zf.open(QIODevice::ReadOnly)) iScaleMode = zf.readAll().trimmed().toInt() % 3; }
     pfFrames = pfUi = pfPaints = 0; pfT0 = pfMaxPaint = pfMaxGap = pfLast = pfPaintSum = 0;
-    { // 0.0.11: the choice is kept in vibra2.txt; of the old vibra.txt only "interface sounds off" is read, so that it cannot turn vibration on again
+    { // 0.0.11: all vibration is off until the user turns it on. The choice is kept in vibra2.txt; of the old vibra.txt only "interface sounds off" is read
       QFile vf(S("/vibra2.txt")), of(S("/vibra.txt"));
-      if (vf.open(QIODevice::ReadOnly)) { const int v = vf.readAll().trimmed().toInt(); gTickOn = !(v & 1); gGameVibraOn = !(v & 2); gUiSndOn = !(v & 4); }
+      if (vf.open(QIODevice::ReadOnly)) { const int v = vf.readAll().trimmed().toInt(); gTickOn = !(v & 1); gGameVibraOn = !(v & 2); gUiSndOn = !(v & 4); gTickStrong = gTickOn && (v & 8); }
       else if (of.open(QIODevice::ReadOnly)) gUiSndOn = !(of.readAll().trimmed().toInt() & 4); }
     { QFile bf(S("/bare.txt")); if (bf.open(QIODevice::ReadOnly)) iBareMode = bf.readAll().trimmed().toInt() % 2; }
     iHwSeen = QFile::exists(S("/haskeys.txt"));      // this phone has shown game keys before
-    iDx = 94; iDy = 130; iDr = 72; iDhit = 86; iDok = 22; iDdead = 28; iOvKeys = KKeysOverlay; iStick = iStickOk = false; iStickSec = -1;
+    iDx = 94; iDy = 130; iDr = 72; iDhit = 86; iDok = 22; iDdead = 28; iOvKeys = KKeysOverlay; iStick = iStickOk = iStickArm = iStickRest = false; iStickSec = -1;
     iPortrait = iMap = iSwallow = iMapPress = false; iPreset = 0; iHoldSince = 0;
     // 13.12: layout follows the phone's turn by default (AUTO); PORTRAIT / LANDSCAPE fix it
     iLayoutMode = 0; iTurnSince = 0;
@@ -457,7 +484,7 @@ NgView::NgView()
     scanGames();
     iClock.start();
     startTimer(16);
-    if (gTickOn || gGameVibraOn) vibra(0, 0);                                             // open the vibra motor now: the first press must not pay for it
+    if (gTickOn || gGameVibraOn) vibra(0, 0);                // open the vibra motor now: the first press must not pay for it
     gUiVol = iVolume; gSysVol = sysVolume(); LOG(QString("audio: phone volume %1% at start").arg(gSysVol)); gSnd = new UiAudio; gSnd->init();
     {   // fx.txt: when the cry starts on the splash, and its tick times from the cry's own start (ms): change here, not in code
         FxTick a = { 620, 2 }, b = { 810, 1 }, c = { 1140, 1 }; gCryTicks << a << b << c;
@@ -469,7 +496,7 @@ NgView::NgView()
             else if (w.value(0) == "cry_ticks") { gCryTicks.clear(); for (int i = 1; i < w.size(); i++) { FxTick t = { w[i].toInt(), i == 1 ? 2 : 1 }; if (!w[i].isEmpty()) gCryTicks << t; } }
         }
     }
-    QDir().mkpath(gGamesDir()); QDir().mkpath(gInboxDir()); LOG(QString("data drive %1:, games folder %2").arg(QChar(nghostDrive())).arg(gGamesDir()));
+    ngi_set_free(freeBytes); QDir().mkpath(gGamesDir()); QDir().mkpath(gInboxDir()); LOG(QString("data drive %1:, games folder %2").arg(QChar(nghostDrive())).arg(gGamesDir()));
     if (true) {          // look for new games in the background
         startImport(QString());
     }
@@ -577,7 +604,7 @@ void NgView::keyPressEvent(QKeyEvent *e)
     if (sc) {
         e->accept();
         if (e->isAutoRepeat()) return;
-        if (!iInGame && iScreen == 7) { iScreen = 0; iMBgSig = QString(); iUiDirty = true; return; }
+        if (!iInGame && (iScreen == 7 || iScreen == 8)) { iScreen = 0; iMBgSig = QString(); iUiDirty = true; return; }
         if (!iInGame && carousel()) { if (iM3) menu3Key(sc); else launcherKey(sc); return; }
         if (iInGame && !iHwSeen) {       // first game key from the phone's own keyboard: this phone has keys, hide the skin
             iHwSeen = true; iUiDirty = true;
@@ -669,10 +696,17 @@ static QString aifCaption(const QString &dir)
 }
 
 static bool byTitle(const Game &a, const Game &b) { return QString::compare(a.name, b.name, Qt::CaseInsensitive) < 0; }
+// what tells two copies of a game from two games with the same program (FIFA 2005 and 2006): the .app and the biggest data file
+static QString gameSizes(const QString &dir, const QString &app)
+{
+    qint64 big = 0; foreach (const QFileInfo &f, QDir(dir).entryInfoList(QDir::Files)) if (f.fileName().compare(app, Qt::CaseInsensitive) && f.fileName().compare("cover.png", Qt::CaseInsensitive)) big = qMax(big, f.size());
+    return QString("%1 %2").arg(QFileInfo(dir + "/" + app).size()).arg(big);
+}
 void NgView::scanGames()
 {
     iGames.clear();
-    QStringList roots; roots << gGamesDir() << "F:/NGage" << R("/AN1/ngage");
+    QStringList roots; roots << gGamesDir(); for (int k = 0; ngi_games_dir(k); k++) roots << ngi_games_dir(k);
+    roots << "F:/NGage" << R("/AN1/ngage") << "E:/AN1/ngage"; roots.removeDuplicates();
     foreach (const QString &root, roots) {
         QDir d(root);
         foreach (const QString &sub, d.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
@@ -682,6 +716,11 @@ void NgView::scanGames()
             if (apps.isEmpty()) continue;
             // games of one publisher carry a second application (GSBAPP.APP, the network lobby) next to their own: not the one to start
             if (apps.count() > 1) for (int q = apps.count() - 1; q >= 0; q--) if (apps[q].compare("gsbapp.app", Qt::CaseInsensitive) == 0) apps.removeAt(q);
+            if (root != gGamesDir() && root.endsWith("/GAGE/games", Qt::CaseInsensitive)) {      // 0.0.12: the same game on two drives is shown once, the library's copy (it has the saves)
+                bool twin = false;
+                foreach (const Game &o, iGames) if (o.app.compare(apps.first(), Qt::CaseInsensitive) == 0 && o.dir.contains("/GAGE/games/", Qt::CaseInsensitive) && gameSizes(o.dir, o.app) == gameSizes(root + "/" + sub, apps.first())) twin = true;
+                if (twin) { LOG(QString("ui: %1/%2 is a second copy, not listed").arg(root).arg(sub)); continue; }
+            }
             Game gm; gm.name = sub; gm.dir = root + "/" + sub; gm.app = apps.first(); gm.preset = KPresetCount - 1; gm.coverIsShot = false;
             if (gm.cover.load(gm.dir + "/cover.png")) gm.coverIsShot = true; else gm.cover = aifIcon(gm.dir);
             gm.status = QString("untested");
@@ -934,7 +973,7 @@ void NgView::paintMenu3(QPainter &p)
             const char *const l1[] = { "No games yet.", "Put your N-Gage games here:", 0 };
             for (int k = 0; l1[k]; k++) gJ20.draw(q, cx - gJ20.width(l1[k]) / 2, 86 + k * 28, l1[k], k ? 0xffdce0e6 : 0xffffffff);
             const QString path = gGamesDirShown(); gJ24.shadowed(q, cx - gJ24.width(path) / 2, 150, path, 0xffffb52e, 0xff000000, 2);
-            const char *const l2[] = { "Connect the phone by USB", "or use the File manager.", "One folder, .zip or .sis per game.", "Unpack .rar / .7z on a computer.", 0 };
+            const char *const *l2 = putHints();
             for (int k = 0; l2[k]; k++) gJ20.draw(q, cx - gJ20.width(l2[k]) / 2, 200 + k * 26, l2[k], 0xffa8aeb8);
         }
         iRowCache.clear(); iMInfoSig = QString();
@@ -1018,7 +1057,7 @@ void NgView::paintMenu3P(QPainter &p)
             gJ20.draw(q, cx - gJ20.width("No games yet.") / 2, y0, "No games yet.", 0xffffffff);
             gJ20.draw(q, cx - gJ20.width("Put your N-Gage games here:") / 2, y0 + 30, "Put your N-Gage games here:", 0xffdce0e6);
             const QString path = gGamesDirShown(); gJ24.shadowed(q, cx - gJ24.width(path) / 2, y0 + 72, path, 0xffffb52e, 0xff000000, 2);
-            const char *const l2[] = { "Connect the phone by USB", "or use the File manager.", "One folder, .zip or .sis per game.", "Unpack .rar / .7z on a computer.", 0 };
+            const char *const *l2 = putHints();
             for (int k = 0; l2[k]; k++) gJ20.draw(q, cx - gJ20.width(l2[k]) / 2, y0 + 130 + k * 28, l2[k], 0xffa8aeb8);
         }
         iRowCache.clear(); iMInfoSig = QString();
@@ -1176,6 +1215,21 @@ void NgView::askTap(float x, float y)
     else return;
     fx("select", ticks1(1), iClock.elapsed()); iAddSource = QString(); iScreen = 0; iMBgSig = QString(); iUiDirty = true;
 }
+// 0.0.12: why a game was not added, in full: the header has room for two or three words only
+void NgView::paintProblem(QPainter &p)
+{
+    const int W = uiW(), H = uiH();
+    p.fillRect(0, 0, W, H, QColor(0x0b, 0x0d, 0x10));
+    gJ24.shadowed(p, (W - gJ24.width("GAME NOT ADDED")) / 2, 40, "GAME NOT ADDED", 0xffffb52e, 0xff000000, 2);
+    QStringList lines; QString cur;
+    foreach (QString w, iProblem.split(' ', QString::SkipEmptyParts)) {
+        while (gJ20.width(w) > W - 40 && w.size() > 4) w = w.left(w.size() - 2) + QChar(0x2026);      // a very long file name
+        if (!cur.isEmpty() && gJ20.width(cur + " " + w) > W - 40) { lines << cur; cur = w; } else cur += (cur.isEmpty() ? "" : " ") + w; }
+    lines << cur;
+    for (int k = 0; k < lines.size() && 90 + k * 28 < H - 110; k++) gJ20.draw(p, (W - gJ20.width(lines[k])) / 2, 90 + k * 28, lines[k], 0xffffffff);
+    p.fillRect(W / 2 - 80, H - 84, 160, 60, QColor(0x2a, 0x30, 0x3a));
+    gJ20.draw(p, W / 2 - gJ20.width("OK") / 2, H - 68, "OK", 0xffffffff);
+}
 void NgView::paintLocked(QPainter &p)
 {
     const int W = uiW(), H = uiH();
@@ -1284,7 +1338,7 @@ void NgView::paintLauncher(QPainter &p)
             q.drawText(set, Qt::AlignCenter, "SET"); q.drawText(ex, Qt::AlignCenter, "X");
             if (!n) {
                 f.setPixelSize(16); q.setFont(f); q.setPen(ink);
-                q.drawText(QRect(24, 110, W - 48, 120), Qt::AlignCenter | Qt::TextWordWrap, QString::fromUtf8("No games yet.\nCopy your games into\nE:\\GAGE\\games\\\n(a folder, .zip or .sis per game)"));
+                q.drawText(QRect(24, 110, W - 48, 120), Qt::AlignCenter | Qt::TextWordWrap, QString("No games yet.\nCopy your games into\n%1\\\n(a folder, .zip or .sis per game)").arg(gGamesDirShown()));
             }
         }
         p.drawImage(0, 0, iMBg);
@@ -1385,7 +1439,7 @@ void NgView::paintLauncher(QPainter &p)
         p.restore();
         if (iGames.isEmpty()) {
             f.setPixelSize(16); p.setFont(f); p.setPen(dim);
-            p.drawText(QRect(24, 120, W - 48, 100), Qt::AlignCenter | Qt::TextWordWrap, QString::fromUtf8("Copy your games into E:\\GAGE\\games\\"));
+            p.drawText(QRect(24, 120, W - 48, 100), Qt::AlignCenter | Qt::TextWordWrap, QString("Copy your games into %1\\").arg(gGamesDirShown()));
         }
     } else if (iM3 && !gOldSet) {
         paintSettings3(p); return;
@@ -1394,7 +1448,7 @@ void NgView::paintLauncher(QPainter &p)
         const char *rot[3] = { "auto", "normal", "flipped" };
         QString rows[9] = { QString("Volume"), QString("Layout"), QString("Screen"), QString("Skin"), QString("Buttons on screen"), QString("Picture without buttons"), QString("Tick on button press"), QString("Vibration in games"), QString("Interface sounds") };
         QString vals[9] = { QString("%1%").arg(iVolume), QString(iPortrait ? "portrait" : "landscape"), QString(iPortrait ? "-" : rot[iRotMode % 3]),
-                            QString(KSkinNames[iSkin % 4]), QString(iBareMode == 0 ? "auto" : "always"), QString(iScaleMode == 0 ? "sharp" : (iScaleMode == 1 ? "smooth" : "exact")), QString(gTickOn ? "on" : "off"), QString(gGameVibraOn ? "on" : "off"), QString(gUiSndOn ? "on" : "off") };
+                            QString(KSkinNames[iSkin % 4]), QString(iBareMode == 0 ? "auto" : "always"), QString(iScaleMode == 0 ? "sharp" : (iScaleMode == 1 ? "smooth" : "exact")), QString(!gTickOn ? "off" : gTickStrong ? "strong" : "soft"), QString(gGameVibraOn ? "on" : "off"), QString(gUiSndOn ? "on" : "off") };
         for (int i = 0; i < 9; i++) {
             QRect r(24, 52 + i * 31, W - 48, 29);
             f.setPixelSize(18); p.setFont(f);
@@ -1503,7 +1557,7 @@ void NgView::paintPortraitPad(QPainter &p)
     if (iClock.elapsed() < iVolShowUntil) {
         p.fillRect(110, 392, 140, 20, QColor(0, 0, 0, 200));
         f.setPixelSize(13); p.setFont(f); p.setPen(acc);
-        p.drawText(QRect(110, 392, 140, 20), Qt::AlignCenter, QString("volume %1%").arg(iVolume));
+        p.drawText(QRect(110, 392, 140, 20), Qt::AlignCenter, gSysVol ? QString("volume %1%").arg(iVolume) : QString("phone is silent"));
     }
 }
 
@@ -1567,15 +1621,17 @@ static QString swInfo(int line)
 static QString gReportSaved;
 QImage NgView::reportPic()
 {
-    static QImage pic; static QString sig; const QString s2 = gLastGame + gLastCode + gReportSaved;
+    static QImage pic; static QString sig; const QString s2 = gLastGame + gLastCode + gReportSaved + QString("|%1|%2|%3|").arg(gSysVol).arg(iVolume).arg(silentProfile()) + nghostAudioStatus();
     if (!pic.isNull() && s2 == sig) return pic;
     sig = s2; pic = QImage(640, 360, QImage::Format_RGB16);
     QPainter q(&pic); q.drawImage(0, 0, iA["bg_texture"]); q.drawImage(0, 0, iA[!iSeenTouch ? "header_keys" : "header_touch"]);
     gJ20.shadowed(q, 168, 12 - 4, "REPORT A BUG", 0xff3a3f47, 0xffffffff, 1);
-    const QString rows[5][2] = { { "Phone", swInfo(2) }, { "Firmware", swInfo(0) }, { "GAGE", QString(GAGE_VER) },
-        { "Game", gLastGame.isEmpty() ? QString("-") : gLastGame }, { "Code", gLastCode.isEmpty() ? QString("-") : gLastCode } };
-    for (int i = 0; i < 5; i++) {
-        const int y = 58 + i * 44;
+    const QString rows[7][2] = { { "Phone", swInfo(2) }, { "Firmware", swInfo(0) }, { "GAGE", QString(GAGE_VER) },
+        { "Game", gLastGame.isEmpty() ? QString("-") : gLastGame }, { "Code", gLastCode.isEmpty() ? QString("-") : gLastCode },
+        { "Volume", QString("ours %1%, phone %2").arg(iVolume).arg(silentProfile() ? QString("SILENT PROFILE") : QString("%1%").arg(gSysVol)) },
+        { "Sound", gLastGame.isEmpty() ? QString("play a game first") : QString::fromLatin1(nghostAudioStatus()) } };
+    for (int i = 0; i < 7; i++) {
+        const int y = 46 + i * 33;
         gJ20.draw(q, 40, y + 8, rows[i][0], 0xff8c939e);
         QString v = rows[i][1]; while (gJ24.width(v) > 420 && v.size() > 2) v = v.left(v.size() - 2) + QChar(0x2026);
         gJ24.shadowed(q, 180, y + 4, v, 0xffffffff, 0xff000000, 2);
@@ -1587,10 +1643,9 @@ QImage NgView::reportPic()
 }
 void NgView::saveReport()
 {
-    QDir().mkpath(gGamesDir() + "/..");
-    QFile o(gGamesDir() + "/../report.txt"); if (!o.open(QIODevice::WriteOnly | QIODevice::Text)) { gReportSaved = "Could not save"; return; }
+    QFile o(QDir::cleanPath(gGamesDir() + "/../report.txt")); if (!o.open(QIODevice::WriteOnly | QIODevice::Text)) { gReportSaved = "Could not save"; return; }
     QTextStream t(&o);
-    t << "GAGE " << GAGE_VER << "\nPhone " << swInfo(2) << "\nFirmware " << swInfo(0) << "\nGame " << gLastGame << "\nCode " << gLastCode << "\n\n";
+    t << "GAGE " << GAGE_VER << "\nPhone " << swInfo(2) << "\nFirmware " << swInfo(0) << "\nGame " << gLastGame << "\nCode " << gLastCode << "\nVolume ours " << iVolume << "%, phone " << gSysVol << "%" << (silentProfile() ? ", SILENT PROFILE" : "") << "\nSound " << nghostAudioStatus() << "\n\n";
     QFile l(S("/logs/ngage.log"));
     if (l.open(QIODevice::ReadOnly)) { if (l.size() > 60000) l.seek(l.size() - 60000); t << QString::fromUtf8(l.readAll()); }
     o.close(); gReportSaved = "Saved: " + gGamesDirShown().replace("\\games", "\\report.txt"); LOG("ui: report saved");
@@ -1641,13 +1696,15 @@ void NgView::paintSettings3(QPainter &q)
         const int y = 54 + i * RH + ty;
         gJ20.draw(q, 40, y, names[i], i == 9 ? 0xffc9ced6 : 0xffdce0e6);
         if (i == 0) {
+            if (!gSysVol) { const char *w = iPortrait ? "SILENT" : "PHONE IS IN SILENT PROFILE"; gS8.draw(q, R0 - 192 - gS8.width(w, 1), y + 8, w, KStCol[1], 1); }
             gJ20.draw(q, R0 - 180, y, "-", 0xffffffff); gJ20.draw(q, R0 - 28, y, "+", 0xffffffff);
             for (int k = 0; k < 10; k++) q.fillRect(R0 - 148 + k * 10, y + 9, 8, 11, QColor(k < iVolume / 10 ? 0xff46e05a : 0xff3a3f47));
         } else if (tog[i] >= 0) {
-            drawLed(q, R0 - 52, y + 8, tog[i] ? 2 : 0, false);
-            const bool blocked = (i == 6 || i == 7) && tog[i] && (!phoneVibraOn() || gVibraLocked);
-            if (blocked) { const char *w = gVibraLocked ? (iPortrait ? "BLOCKED BY PHONE" : "BLOCKED BY PHONE (CHARGER?)") : (iPortrait ? "OFF IN PROFILE" : "OFF IN PHONE PROFILE"); gS8.draw(q, R0 - 70 - gS8.width(w, 1), y + 8, w, KStCol[1], 1); }
-            gJ20.draw(q, R0 - gJ20.width(tog[i] ? "ON" : "OFF"), y, tog[i] ? "ON" : "OFF", tog[i] ? KStCol[2] : KStCol[0]);
+            const char *const word = !tog[i] ? "OFF" : i != 6 ? "ON" : gTickStrong ? "STRONG" : "SOFT"; const int wx = qMax(70, gJ20.width(word) + 34);
+            const bool blocked = ((i == 6 && gTickStrong) || i == 7) && tog[i] && (!phoneVibraOn() || gVibraLocked);
+            if (blocked) { const char *w = gVibraLocked ? (iPortrait ? "BLOCKED BY PHONE" : "BLOCKED BY PHONE (CHARGER?)") : (iPortrait ? "OFF IN PROFILE" : "OFF IN PHONE PROFILE"); gS8.draw(q, R0 - wx - gS8.width(w, 1), y + 8, w, KStCol[1], 1); }
+            drawLed(q, R0 - wx + 18, y + 8, tog[i] ? 2 : 0, false);
+            gJ20.draw(q, R0 - gJ20.width(word), y, word, tog[i] ? KStCol[2] : KStCol[0]);
         } else {
             const QString v = vals[i]; gJ20.draw(q, R0 - gJ20.width(v), y, v, i == 9 ? KStCol[0] : KStCol[1]);
         }
@@ -1658,7 +1715,7 @@ QImage NgView::settingsPic()
 {
     static QImage pic; static QString sig;
     const QString s2 = QString(gOldSet ? "o|" : "n|") + QString("%1|%2|%3|%4|%5|%6|%7%8%9|%10").arg(iVolume).arg(iRotMode).arg(iSkin).arg(iBareMode).arg(iScaleMode).arg(iStatus)
-        .arg(gTickOn).arg(gGameVibraOn).arg(gUiSndOn).arg((iVolShowUntil ? 1 : 0) + (gVibraLocked ? 2 : 0)) + QString("|%1|%2").arg(iPortrait).arg(iLayoutMode);
+        .arg(gTickOn ? (gTickStrong ? 2 : 1) : 0).arg(gGameVibraOn).arg(gUiSndOn + (gSysVol ? 0 : 2)).arg((iVolShowUntil ? 1 : 0) + (gVibraLocked ? 2 : 0)) + QString("|%1|%2").arg(iPortrait).arg(iLayoutMode);
     if (pic.isNull() || s2 != sig) {
         QElapsedTimer t; t.start();
         sig = s2; pic = QImage(uiW(), uiH(), QImage::Format_RGB16);
@@ -1674,6 +1731,7 @@ void NgView::paintUi()
     if (!iInGame && iScreen == 5) paintFiles(p);
     else if (!iInGame && iScreen == 6) paintAsk(p);
     else if (!iInGame && iScreen == 7) paintLocked(p);
+    else if (!iInGame && iScreen == 8) paintProblem(p);
     else if (!iInGame && (iScreen == 3 || iScreen == 2) && iPortrait) {
         p.fillRect(0, 0, 360, 640, Qt::black); p.drawImage(QRect(0, 219, 360, 202), iScreen == 3 ? reportPic() : creditsPic());
     } else if (!iInGame && iScreen == 3) {
@@ -1689,7 +1747,7 @@ void NgView::paintUi()
         p.fillRect(0, 0, 640, 360, Qt::black);
         if (iClock.elapsed() < iVolShowUntil) {
             QFont f = p.font(); f.setPixelSize(13); p.setFont(f); p.setPen(QColor(0x8a, 0x5c, 0xff));
-            p.drawText(QRect(476, 330, 156, 24), Qt::AlignVCenter | Qt::AlignRight, QString("volume %1%").arg(iVolume));
+            p.drawText(QRect(476, 330, 156, 24), Qt::AlignVCenter | Qt::AlignRight, gSysVol ? QString("volume %1%").arg(iVolume) : QString("phone is silent"));
         }
     } else if (iPortrait) {
         paintPortraitPad(p);
@@ -1732,7 +1790,7 @@ void NgView::paintUi()
             p.drawText(QRect(596, 3, 40, 16), Qt::AlignVCenter | Qt::AlignRight, QTime::currentTime().toString("hh:mm"));
             if (iClock.elapsed() < iVolShowUntil) {
                 p.setPen(QColor(0x8a, 0x5c, 0xff));
-                p.drawText(QRect(190, 338, 260, 19), Qt::AlignVCenter | Qt::AlignRight, QString("volume %1%").arg(iVolume));
+                p.drawText(QRect(190, 338, 260, 19), Qt::AlignVCenter | Qt::AlignRight, gSysVol ? QString("volume %1%").arg(iVolume) : QString("phone is silent"));
             }
         }
         paintBadges(p);
@@ -1917,13 +1975,13 @@ void NgView::setKeys(const QList<int> &scans)
     if (iDown != scans) { iDown = scans; iUiDirty = true; }
 }
 
-// 8 sectors of a stick (0 right, 1 up-right, 2 up ...): cardinals 60 degrees, diagonals 30; the current sector holds until 10 degrees past its edge
-static int stickSector(double deg, int prev)
+// the cross under the finger (ngstick.h): true while the finger means OK, else iStickSec is the direction
+bool NgView::stickTouch(const QPointF &p, double leash, double dead)
 {
-    static const double lo[8] = { -30, 30, 60, 120, 150, 210, 240, 300 }, hi[8] = { 30, 60, 120, 150, 210, 240, 300, 330 };
-    if (prev >= 0) { double a = deg, l = lo[prev] - 10, h = hi[prev] + 10; if (a > 320 && l < 0) a -= 360; if (a >= l && a < h) return prev; }
-    for (int q = 0; q < 8; q++) { double a = deg; if (q == 0 && a >= 330) a -= 360; if (a >= lo[q] && a < hi[q]) return q; }
-    return -1;
+    NgStick t; t.on = iStick; t.ok = iStickOk; t.arm = iStickArm; t.rest = iStickRest; t.lx = iStickLand.x(); t.ly = iStickLand.y(); t.sec = iStickSec; t.ox = iStickO.x(); t.oy = iStickO.y();
+    const bool ok = ngStickTouch(t, p.x(), p.y(), iDx, iDy, iDr, iDok, leash, dead) != 0;
+    iStick = t.on; iStickOk = t.ok; iStickArm = t.arm; iStickRest = t.rest; iStickLand = QPointF(t.lx, t.ly); iStickSec = t.sec; iStickO = QPointF(t.ox, t.oy);
+    return ok;
 }
 void NgView::touches(const QList<QPointF> &pts, bool released)
 {
@@ -2031,14 +2089,7 @@ void NgView::touches(const QList<QPointF> &pts, bool released)
                 }
                 if (take) {
                     stickUsed = true; iStickLast = p;
-                    if (!iStick) { iStick = true; iStickO = p; iStickSec = -1; iStickOk = (p.x() - iDx) * (p.x() - iDx) + (p.y() - iDy) * (p.y() - iDy) <= (double)iDok * iDok; }
-                    double dx = p.x() - iStickO.x(), dy = iStickO.y() - p.y(), dist = sqrt(dx * dx + dy * dy);
-                    if (iStickOk && dist <= 16) { lit << "ok"; continue; }          // OK only when the finger lands in the middle and stays
-                    iStickOk = false;
-                    if (dist > 30) { const double k = (dist - 30) / dist; iStickO.setX(iStickO.x() + dx * k); iStickO.setY(iStickO.y() - dy * k); }   // the centre follows, so turning back is short
-                    if (dist < 10) { iStickSec = -1; continue; }
-                    double deg = atan2(dy, dx) * 180.0 / 3.14159265; if (deg < 0) deg += 360.0;
-                    iStickSec = stickSector(deg, iStickSec);
+                    if (stickTouch(p, 30, 10)) { lit << "ok"; continue; }
                     static const char *const m[8][2] = { { "right", 0 }, { "up", "right" }, { "up", 0 }, { "up", "left" }, { "left", 0 }, { "down", "left" }, { "down", 0 }, { "down", "right" } };
                     if (iStickSec >= 0) for (int k = 0; k < 2; k++) if (m[iStickSec][k]) lit << m[iStickSec][k];
                     continue;
@@ -2049,22 +2100,10 @@ void NgView::touches(const QList<QPointF> &pts, bool released)
                 // gamepad stick: anywhere in the lower left zone; the centre is where the finger first landed
                 bool zone = iPortrait ? p.x() < (full() ? 147 : 164) && p.y() >= (full() ? 485 : 466) : p.x() < 186 && p.y() >= 140;
                 if (zone) {
-                    double ox = p.x() - iDx, oy = p.y() - iDy;
-                    if (!iStick && ox * ox + oy * oy <= (double)iDok * iDok) { lit << "ok"; stickUsed = true; continue; }
-                    if (!iStick) { iStick = true; iStickO = p; iStickSec = -1; }
                     stickUsed = true;
-                    double dx = p.x() - iStickO.x(), dy = iStickO.y() - p.y(), dist = sqrt(dx * dx + dy * dy);
-                    if (dist > 34) { double k = (dist - 34) / dist; iStickO.setX(iStickO.x() + dx * k); iStickO.setY(iStickO.y() - dy * k); }   // origin follows a long drag
-                    if (dist < 14) { iStickSec = -1; continue; }
-                    double deg = atan2(dy, dx) * 180.0 / 3.14159265; if (deg < 0) deg += 360.0;
-                    // cardinal sectors 60 degrees, diagonals 30; keep the current sector until 10 degrees past its edge
-                    static const double lo[8] = { -30, 30, 60, 120, 150, 210, 240, 300 }, hi[8] = { 30, 60, 120, 150, 210, 240, 300, 330 };
-                    int sec = -1;
-                    if (iStickSec >= 0) { double a = deg, l = lo[iStickSec] - 10, h = hi[iStickSec] + 10; if (a > 330 && l < 0) a -= 360; if (a >= l && a < h) sec = iStickSec; }
-                    if (sec < 0) for (int q = 0; q < 8; q++) { double a = deg; if (q == 0 && a >= 330) a -= 360; if (a >= lo[q] && a < hi[q]) { sec = q; break; } }
-                    iStickSec = sec;
+                    if (stickTouch(p, 34, 14)) { lit << "ok"; continue; }
                     static const char *const m[8][2] = { { "right", 0 }, { "up", "right" }, { "up", 0 }, { "up", "left" }, { "left", 0 }, { "down", "left" }, { "down", 0 }, { "down", "right" } };
-                    if (sec >= 0) for (int k = 0; k < 2; k++) if (m[sec][k]) lit << m[sec][k];
+                    if (iStickSec >= 0) for (int k = 0; k < 2; k++) if (m[iStickSec][k]) lit << m[iStickSec][k];
                     continue;
                 }
             }
@@ -2181,7 +2220,7 @@ void NgView::launcherTap(float x, float y)
 {
     if (iScreen == 5) { filesTap(x, y); return; }
     if (iScreen == 6) { askTap(x, y); return; }
-    if (iScreen == 7) { iScreen = 0; iMBgSig = QString(); iUiDirty = true; return; }
+    if (iScreen == 7 || iScreen == 8) { iScreen = 0; iMBgSig = QString(); iUiDirty = true; return; }
     if (carousel()) {
         const int n = iGames.count();
         if (y < 38) { if (x >= 586) { LOG("ui: exit button"); qApp->quit(); } else if (x >= 536) { iScreen = 1; iUiDirty = true; } return; }
@@ -2246,10 +2285,10 @@ void NgView::launcherTap(float x, float y)
         iScaleMode = (iScaleMode + 1) % 3;
         QFile zf(S("/scale.txt")); if (zf.open(QIODevice::WriteOnly)) zf.write(QByteArray::number(iScaleMode));
     }
-    else if (row == 6 || row == 7 || row == 8) {   // the tick on presses and the games' own vibration, each on/off (both off by default)
-        if (row == 6) gTickOn = !gTickOn; else if (row == 7) gGameVibraOn = !gGameVibraOn; else gUiSndOn = !gUiSndOn;
+    else if (row == 6 || row == 7 || row == 8) {   // the tick on presses: off, soft, strong; the games' own vibration on/off; all off by default
+        if (row == 6) { if (!gTickOn) { gTickOn = true; gTickStrong = false; } else if (!gTickStrong) gTickStrong = true; else { gTickOn = false; gTickStrong = false; } } else if (row == 7) { gGameVibraOn = !gGameVibraOn; if (!gGameVibraOn) gameVibraStop(); } else gUiSndOn = !gUiSndOn;
         if (row == 6 && gTickOn) tick();
-        QFile vf(S("/vibra2.txt")); if (vf.open(QIODevice::WriteOnly)) vf.write(QByteArray::number((gTickOn ? 0 : 1) | (gGameVibraOn ? 0 : 2) | (gUiSndOn ? 0 : 4)));
+        QFile vf(S("/vibra2.txt")); if (vf.open(QIODevice::WriteOnly)) vf.write(QByteArray::number((gTickOn ? 0 : 1) | (gGameVibraOn ? 0 : 2) | (gUiSndOn ? 0 : 4) | (gTickStrong ? 8 : 0)));
     }
     iUiDirty = true;
 }
@@ -2280,7 +2319,7 @@ bool NgView::event(QEvent *e)
         touches(pts, e->type() == QEvent::MouseButtonRelease);
         e->accept();
         return true; }
-    case QEvent::WindowDeactivate: nghostHoldStop(); if (iInGame) { LOG("ui: lost the foreground"); setKeys(QList<int>()); nghostSetBackground(true); } break;
+    case QEvent::WindowDeactivate: nghostHoldStop(); if (iInGame) { LOG("ui: lost the foreground"); gameVibraStop(); setKeys(QList<int>()); nghostSetBackground(true); } break;
     case QEvent::WindowActivate: nghostHoldStart(); if (iInGame) { LOG("ui: back in the foreground"); nghostSetBackground(false); } break;
     default: break;
     }
@@ -2317,16 +2356,27 @@ void NgView::startGame(int idx)
     gameFilter();
     LOG(QString("ui: key preset '%1' (%2 keys)").arg(KPresets[g.preset < KPresetCount ? g.preset : 0].name).arg(iNKeys));
     if (gSnd) gSnd->pause(true);
+    gameVibraStop(); nghostAudioNewGame(); nghostSetVolume(qMin(100, iVolume * gSysVol / 50));
     if (!nghostStart(g.dir.toUtf8().constData(), g.app.toUtf8().constData(), A("/names.db").toUtf8().constData())) { iWantMap = false; iStatus = QString("game files missing"); iUiDirty = true; return; }
     iInGame = true; iUiDirty = true;
     iGameIdx = idx; iGameStart = iShotNext = iClock.elapsed(); iShotBest = QImage(); iShotScore = 0;
     if (iWantMap) { iWantMap = false; setMap(true); iSwallow = false; }     // KEYS in the menu: open the button map right away
+}
+static QString problemKey(QString s) { return s.remove(QRegExp(" \\([0-9][^)]*\\)")); }        // without the megabytes, they change
+static QStringList shownProblems() { QFile f(S("/shown.txt")); return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).split(QChar(10), QString::SkipEmptyParts) : QStringList(); }
+void NgView::showProblem()
+{
+    iProblem = iProblemNext; iProblemNext = QString(); iScreen = 8; iUiDirty = true; LOG("ui: import problem shown: " + iProblem);
+    QStringList l = shownProblems(); const QString k = problemKey(iProblem); if (l.contains(k)) return;
+    l << k; while (l.size() > 100) l.removeFirst();
+    QFile f(S("/shown.txt")); if (f.open(QIODevice::WriteOnly)) f.write((l.join(QString(QChar(10))) + QChar(10)).toUtf8());
 }
 void NgView::importDone()
 {
     ImportThread *t = iImport; iImport = 0;
     QStringList m; { QMutexLocker l(&t->mx); m = t->msgs; }
     const ngi_stats st = t->st; delete t;
+    const bool asked = !iAddSource.isEmpty();
     { QFile f(S("/import.txt")); if (f.open(QIODevice::WriteOnly)) f.write((m.join(QString(QChar(10))) + QChar(10)).toUtf8()); }
     LOG(QString("import: added %1, already there %2, damaged %3, not N-Gage games %4, packages kept %5").arg(st.added).arg(st.known).arg(st.broken).arg(st.foreign).arg(st.packages));
     if (st.added) scanGames();
@@ -2335,6 +2385,11 @@ void NgView::importDone()
         if (offer) iScreen = 6; else iAddSource = QString();
     }
     QString problem; foreach (const QString &s, m) if (!s.startsWith("added ")) { problem = s; break; }
+    // 0.0.12: the reason on a screen of its own; at start only once for each file, after ADD GAME always
+    const QStringList shown = shownProblems();
+    foreach (const QString &s, m) {
+        if (s.startsWith("added ") || s.contains("kept in the library") || (!asked && shown.contains(problemKey(s)))) continue;
+        iProblemNext = s; break; }          // shown by the timer as soon as the list is on the screen
     bool packed = false; foreach (const QString &s, m) if (s.contains("unpack this archive")) packed = true;
     if (packed) iStatus = QString("unpack rar/7z on a pc");
     else if (st.added) iStatus = QString(st.added == 1 ? "1 new game added" : "%1 new games added").arg(st.added);
@@ -2360,6 +2415,8 @@ void NgView::startGameDir(const QString &dir)
 void NgView::gameEnded()
 {
     LOG(QString("ui: game ended, core state %1, frames %2, unimplemented calls %3").arg((int)ng_state).arg((unsigned)ng_frames).arg(ng_unimpl_hits));
+    gameVibraStop();
+    LOG(QString("sound: %1; phone volume %2%, ours %3%%4").arg(nghostAudioStatus()).arg(gSysVol).arg(iVolume).arg(silentProfile() ? ", SILENT PROFILE" : ""));
     saveCover();
     if (gSnd) gSnd->pause(false);
     nghostFreeCode();
@@ -2413,7 +2470,8 @@ void NgView::timerEvent(QTimerEvent *)
                 iUiDirty = true; const int late = (int)(e - t[k]); if (late > iSplashLate) iSplashLate = late;
                 char b[120]; sprintf(b, "splash: frame %d at %d ms (late %d), load %d ms, gap %d ms", k, (int)e, late, (int)(iClock.elapsed() - c0), (int)(iSplashLast ? c0 - iSplashLast : 0)); host_log(b); iSplashLast = c0; } }
     }
-    fxStep(iClock.elapsed());
+    fxStep(iClock.elapsed()); gameVibraPump(iInGame && isActiveWindow());
+    if (!iProblemNext.isEmpty() && !iInGame && iScreen == 0 && !gStartAt && !splashOn()) showProblem();
     { static bool warm = false; if (!warm && !iInGame && !splashOn() && iScreen == 0 && iClock.elapsed() > 4000) { warm = true; settingsPic(); } }
     if (gStartAt && iClock.elapsed() >= gStartAt) startGame(gStartIdx);
     { static qint64 lastSys = -10000; const qint64 nw = iClock.elapsed(); if (nw - lastSys > 2000) { lastSys = nw; const int sv = sysVolume();

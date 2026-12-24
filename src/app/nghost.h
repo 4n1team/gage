@@ -19,6 +19,8 @@ void nghostAudioClose();
 void nghostSetMute(bool m);
 void nghostSetBackground(bool b);
 void nghostSetVolume(int percent);
+void nghostAudioNewGame();            // forget the last game's sound state
+const char *nghostAudioStatus();      // one line for the bug report
 void *nghostAlloc(unsigned n);
 void nghostHoldStart();
 void nghostHoldStop();
